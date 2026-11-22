@@ -860,7 +860,7 @@ features:
 
 ### Author and maintainer
 
-**Abhinav Tiwari** (https://github.com/Almighty123404) is the repository owner and maintainer. 
+**Almighty123404** (https://github.com/Almighty123404) is the repository owner and maintainer. 
 
 ### License
 
