@@ -22,6 +22,7 @@ Endpoints (Phase 1):
     POST /api/v1/runs/stop              -> terminate a running job
     GET  /api/v1/operators              -> operator registry (autocomplete/docs)
     GET  /api/v1/templates              -> preset alpha templates
+    /api/v1/agents/*, WS /api/v1/ws/agents/{id} -> agent sessions (fastexp/agents/api.py)
     /static/* and /reports/*            -> UI assets and generated artifacts
 """
 import asyncio
@@ -48,118 +49,7 @@ UNIVERSES = ["TOP3000", "TOP1000", "TOP500", "TOP200"]
 NEUTRALIZATIONS = ["NONE", "MARKET", "SECTOR", "INDUSTRY", "SUBINDUSTRY", "COUNTRY", "EXCHANGE"]
 
 
-# --------------------------------------------------------------------------
-# Operator / template registry (served to the editor for autocomplete + docs)
-# --------------------------------------------------------------------------
-OPERATORS = [
-    # cross-sectional
-    {"name": "rank", "sig": "rank(x)", "category": "Cross-sectional",
-     "doc": "Cross-sectional rank scaled to [0,1]."},
-    {"name": "zscore", "sig": "zscore(x)", "category": "Cross-sectional",
-     "doc": "Cross-sectional z-score (mean 0, std 1)."},
-    {"name": "scale", "sig": "scale(x, scale=1, longscale=1, shortscale=1)", "category": "Cross-sectional",
-     "doc": "Scale so sum of absolute weights equals the target."},
-    {"name": "quantile", "sig": "quantile(x, driver=1)", "category": "Cross-sectional",
-     "doc": "Gaussianized rank; driver 0=uniform, 1=gaussian, 2=cauchy."},
-    {"name": "bucket", "sig": "bucket(x, nbuckets=10)", "category": "Cross-sectional",
-     "doc": "Bucket membership ids (or group ids via bucket(x, low, high, step))."},
-    {"name": "signed_power", "sig": "signed_power(x, a)", "category": "Cross-sectional",
-     "doc": "sign(x) * |x|^a."},
-    {"name": "group_neutralize", "sig": "group_neutralize(x, g)", "category": "Group",
-     "doc": "Demean x within group g (industry/sector/subindustry/...)."},
-    {"name": "group_rank", "sig": "group_rank(x, g)", "category": "Group",
-     "doc": "Rank within group g."},
-    {"name": "group_zscore", "sig": "group_zscore(x, g)", "category": "Group",
-     "doc": "Z-score within group g."},
-    {"name": "group_scale", "sig": "group_scale(x, g)", "category": "Group",
-     "doc": "Scale within group g to sum|.|=1."},
-    {"name": "group_mean", "sig": "group_mean(x, g, w)", "category": "Group",
-     "doc": "Rolling group mean."},
-    {"name": "vector_neut", "sig": "vector_neut(x, g)", "category": "Vector",
-     "doc": "Neutralize a vector across groups."},
-    {"name": "group_vector_neut", "sig": "group_vector_neut(x, g)", "category": "Vector",
-     "doc": "Neutralize a vector within each group-day."},
-    {"name": "vec_avg", "sig": "vec_avg(x, d)", "category": "Vector",
-     "doc": "Average over vector dimension d."},
-    {"name": "vec_sum", "sig": "vec_sum(x, d)", "category": "Vector",
-     "doc": "Sum over vector dimension d."},
-    {"name": "vec_max", "sig": "vec_max(x, d)", "category": "Vector",
-     "doc": "Max over vector dimension d."},
-    {"name": "vec_min", "sig": "vec_min(x, d)", "category": "Vector",
-     "doc": "Min over vector dimension d."},
-    # time-series
-    {"name": "ts_mean", "sig": "ts_mean(x, w)", "category": "Time-series",
-     "doc": "Trailing mean over window w."},
-    {"name": "ts_std_dev", "sig": "ts_std_dev(x, w)", "category": "Time-series",
-     "doc": "Trailing standard deviation over window w."},
-    {"name": "ts_zscore", "sig": "ts_zscore(x, w)", "category": "Time-series",
-     "doc": "Trailing z-score over window w."},
-    {"name": "ts_decay_linear", "sig": "ts_decay_linear(x, w)", "category": "Time-series",
-     "doc": "Linearly decaying weighted mean over window w."},
-    {"name": "ts_delta", "sig": "ts_delta(x, w)", "category": "Time-series",
-     "doc": "Difference vs value w days ago."},
-    {"name": "ts_backfill", "sig": "ts_backfill(x, w)", "category": "Time-series",
-     "doc": "Forward-fill the most recent finite value within w days."},
-    {"name": "ts_rank", "sig": "ts_rank(x, w)", "category": "Time-series",
-     "doc": "Rank of the latest value within the trailing window w."},
-    {"name": "ts_sum", "sig": "ts_sum(x, w)", "category": "Time-series",
-     "doc": "Trailing sum over window w."},
-    {"name": "ts_product", "sig": "ts_product(x, w)", "category": "Time-series",
-     "doc": "Trailing product over window w."},
-    {"name": "ts_count_nans", "sig": "ts_count_nans(x, w)", "category": "Time-series",
-     "doc": "Count of NaN values in the trailing window w."},
-    {"name": "ts_av_diff", "sig": "ts_av_diff(x, w)", "category": "Time-series",
-     "doc": "Average of lagged differences over window w."},
-    {"name": "ts_scale", "sig": "ts_scale(x, w)", "category": "Time-series",
-     "doc": "Rescale by trailing sum of |x| over window w."},
-    {"name": "ts_arg_max", "sig": "ts_arg_max(x, w)", "category": "Time-series",
-     "doc": "Days since the trailing-window maximum."},
-    {"name": "ts_arg_min", "sig": "ts_arg_min(x, w)", "category": "Time-series",
-     "doc": "Days since the trailing-window minimum."},
-    {"name": "ts_delay", "sig": "ts_delay(x, w)", "category": "Time-series",
-     "doc": "Value w days earlier."},
-    {"name": "ts_corr", "sig": "ts_corr(x, y, w)", "category": "Time-series",
-     "doc": "Trailing correlation of x and y over window w."},
-    {"name": "ts_covariance", "sig": "ts_covariance(x, y, w)", "category": "Time-series",
-     "doc": "Trailing covariance of x and y over window w."},
-    {"name": "ts_regression", "sig": "ts_regression(x, y, w)", "category": "Time-series",
-     "doc": "Trailing regression residual of x on y over window w."},
-    {"name": "ts_quantile", "sig": "ts_quantile(x, w)", "category": "Time-series",
-     "doc": "Gaussianized trailing rank over window w."},
-    # trading / structure
-    {"name": "trade_when", "sig": "trade_when(cond, x, exit=-1)", "category": "Trading",
-     "doc": "Hold position x while cond is true; exit value on exit."},
-    {"name": "hump", "sig": "hump(x, h=0.01)", "category": "Trading",
-     "doc": "Suppress rebalances smaller than h (fraction of book)."},
-    {"name": "truncate", "sig": "truncate(x, max_weight=0.05)", "category": "Trading",
-     "doc": "Clip single-name weight to max_weight."},
-]
-
-FIELDS = [
-    "close", "open", "high", "low", "volume", "vwap", "returns", "adv20",
-    "cap", "market_cap", "ebitda", "ebit", "assets", "liabilities", "debt",
-    "sales", "opex", "equity", "rnd", "cashflow_op", "margin", "leverage",
-    "sector", "industry", "subindustry", "group",
-]
-
-TEMPLATES = [
-    {"name": "Momentum", "expr": "rank(ts_zscore(close, 120))",
-     "desc": "Ranked trailing price momentum."},
-    {"name": "Mean Reversion", "expr": "-ts_zscore(returns, 5)",
-     "desc": "Short 5-day winners (reversal)."},
-    {"name": "Volume Shock", "expr": "rank(volume / ts_mean(volume, 20))",
-     "desc": "Volume relative to its 20-day mean."},
-    {"name": "Quality", "expr": "rank(ts_backfill(ebitda, 63) / ts_backfill(assets, 63))",
-     "desc": "EBITDA/assets, point-in-time backfilled."},
-    {"name": "Low Volatility", "expr": "-rank(ts_std_dev(returns, 20))",
-     "desc": "Short high-volatility names."},
-    {"name": "Asset Turnover", "expr": "rank(ts_backfill(sales, 63) / ts_backfill(assets, 63))",
-     "desc": "Sales/assets efficiency."},
-    {"name": "High Volatility", "expr": "rank(ts_std_dev(returns, 20))",
-     "desc": "Long high-volatility names (unusual-vol)."},
-    {"name": "Slow Momentum", "expr": "ts_mean(returns, 60)",
-     "desc": "Trailing 60-day mean return."},
-]
+from .registry import OPERATORS, FIELDS, TEMPLATES  # noqa: E402,F401  (re-exported)
 
 
 # --------------------------------------------------------------------------
@@ -531,6 +421,11 @@ async def ws_logs(ws: WebSocket, job_id: str):
     finally:
         job["queues"].discard(q)
 
+
+# Agent layer: personas + pipeline tools + live event stream (fastexp/agents/api.py).
+from .agents import api as _agents_api  # noqa: E402
+_agents_api.RUNS_DIR = str(RUNS_DIR)
+app.include_router(_agents_api.router)
 
 # Mount static assets and generated run artifacts (after routes so they don't shadow them).
 RUNS_DIR.mkdir(parents=True, exist_ok=True)

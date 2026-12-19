@@ -204,3 +204,33 @@ def batch(expressions, *, dataset="synthetic", mode="fast_gate", seed=11,
                              truncation=truncation, decay=decay,
                              include_private=include_private, out_root=out_root))
     return runs
+
+
+def agent(goal="", *, persona="researcher", backend="auto", expression=None, run_id=None,
+          max_simulations=8, max_steps=12, dataset="synthetic", seed=11, mode="fast_gate",
+          universe=None, neutralization=None, truncation=None, decay=None,
+          include_private=False, out_root=None, verbose=True, panel=None):
+    """Run an AI research agent over the pipeline and return the finished session.
+
+        s = fe.agent("Find a low-turnover reversal alpha", persona="researcher")
+        s.final_text, s.best          # report + best {expression, run_id}
+        fe.Run(...) for the best run  -> s.best_run(out_root)
+
+    backend="auto" uses Claude when Anthropic credentials are present, else the
+    deterministic offline planner. Every simulation is a logged trial.
+    """
+    from .agents import AgentSession
+    context = {k: v for k, v in (("expression", expression), ("run_id", run_id)) if v}
+    s = AgentSession(goal, persona, backend, max_steps=max_steps,
+                     max_simulations=max_simulations, dataset=dataset, seed=seed, mode=mode,
+                     settings=_settings_dict(universe, neutralization, truncation, decay) or {},
+                     context=context, include_private=include_private,
+                     runs_dir=str(out_root or _DEFAULT_OUT), panel=panel)
+    if verbose:
+        from .cli import _print_event
+        s.subscribe(_print_event)
+    s.run()
+    root = Path(out_root or _DEFAULT_OUT)
+    s.best_run = lambda: (Run(root / s.best["run_id"]) if s.best.get("run_id")
+                          and (root / s.best["run_id"]).exists() else None)
+    return s
