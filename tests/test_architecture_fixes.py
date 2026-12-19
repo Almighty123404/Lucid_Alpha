@@ -3,11 +3,11 @@ import json
 import os
 from types import SimpleNamespace
 
-from simulator import simulate
+from lucid_alpha.engine.simulator import simulate
 
 
 def test_error_run_writes_complete_artifact(panel, tmp_path):
-    from reporting import build_run_artifact
+    from lucid_alpha.reporting import build_run_artifact
     rep = simulate("rank(nonexistent_field)", panel)
     assert rep.get("error")
     run_dir, manifest = build_run_artifact(rep, "rank(nonexistent_field)", seed=11,
@@ -55,8 +55,8 @@ def test_cli_missing_expression_file_exits(tmp_path):
 
 
 def test_reference_pool_can_skip_trial_logging(panel, tmp_path, monkeypatch):
-    import selection
-    from simulator import build_reference_pool
+    from lucid_alpha.stats import selection
+    from lucid_alpha.engine.simulator import build_reference_pool
     path = str(tmp_path / "trials.jsonl")
     monkeypatch.setattr(selection, "TRIALS_PATH", path)
     pool = build_reference_pool(panel, log_trials=False)
@@ -66,7 +66,7 @@ def test_reference_pool_can_skip_trial_logging(panel, tmp_path, monkeypatch):
 
 
 def test_engine_operator_registry_covers_dispatch():
-    from fastexpr import known_operators
+    from lucid_alpha.engine.fastexpr import known_operators
     ops = known_operators()
     for name in ("rank", "abs", "log", "winsorize", "ts_mean", "vec_avg", "trade_when"):
         assert name in ops
@@ -74,7 +74,7 @@ def test_engine_operator_registry_covers_dispatch():
 
 def test_server_registry_comes_from_engine():
     from fastexp.server import _engine_registry
-    from fastexpr import known_operators
+    from lucid_alpha.engine.fastexpr import known_operators
     reg = _engine_registry()
     assert [o["name"] for o in reg["operators"]] == known_operators()
     assert "close" in reg["fields"] and "industry" in reg["fields"]
@@ -128,7 +128,7 @@ def test_server_runs_real_cli_and_attributes_runs(monkeypatch, tmp_path):
 def test_real_data_cache_round_trip(monkeypatch, tmp_path):
     """Second call must hit the cache (no download) and give the same panel."""
     import numpy as np
-    import real_data as rd
+    from lucid_alpha.data import real_data as rd
 
     calls = []
 
@@ -152,8 +152,8 @@ def test_real_data_cache_round_trip(monkeypatch, tmp_path):
 
 
 def test_manifest_records_full_settings(panel, tmp_path):
-    from reporting import build_run_artifact, validate_manifest
-    from config import GATE_VERSION
+    from lucid_alpha.reporting import build_run_artifact, validate_manifest
+    from lucid_alpha.core.config import GATE_VERSION
     reps = [simulate("rank(close)", panel, settings={"decay": d}) for d in (0, 10)]
     mans = [build_run_artifact(r, "rank(close)", seed=11, mode="fast_gate",
                                out_root=str(tmp_path / str(i)))[1]
@@ -168,7 +168,7 @@ def test_manifest_records_full_settings(panel, tmp_path):
 
 
 def test_trial_log_failure_is_reported_and_hash_only(panel, tmp_path, monkeypatch):
-    import selection
+    from lucid_alpha.stats import selection
     bad = tmp_path / "is_a_dir"
     bad.mkdir()
     monkeypatch.setattr(selection, "TRIALS_PATH", str(bad))
@@ -232,7 +232,7 @@ def test_server_jsonl_upload_keeps_records():
 def test_drawdown_series_uses_invested_capital():
     """drawdown.csv matches metrics.drawdown_pct units (% of book/2), never -200%."""
     import numpy as np
-    from reporting import _drawdown_pct
+    from lucid_alpha.reporting import _drawdown_pct
     cum = np.array([0.01, 0.005, 0.02, 0.0])
     dd = _drawdown_pct(cum, invested=0.5)
     assert np.allclose(dd, [0.0, -1.0, 0.0, -4.0])

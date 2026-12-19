@@ -5,21 +5,21 @@ blocked from promotion. Tests pin all three enforcement points.
 """
 import numpy as np
 
-import selection
-from selection import (TrialRegistry, deflated_sharpe_ratio, promotion_eligible,
+from lucid_alpha.stats import selection
+from lucid_alpha.stats.selection import (TrialRegistry, deflated_sharpe_ratio, promotion_eligible,
                        DSR_PROMOTE)
-from simulator import simulate
+from lucid_alpha.engine.simulator import simulate
 
 
 def test_dataset_id_present_and_stable(panel):
     assert panel.dataset_id and len(panel.dataset_id) == 64
-    from data_gen import generate
+    from lucid_alpha.data.data_gen import generate
     p2 = generate(seed=11, n_stocks=100, start="2020-01-01", end="2020-12-31")
     assert p2.dataset_id == panel.dataset_id  # deterministic fingerprint
 
 
 def test_dataset_id_captures_masks_groups_and_nan_class(panel):
-    from data_gen import fingerprint_panel
+    from lucid_alpha.data.data_gen import fingerprint_panel
     fields = dict(panel.fields)
     groups = {k: v.copy() for k, v in panel.groups.items()}
     sub = panel.subuniverse.copy()
@@ -77,7 +77,7 @@ def test_dsr_degenerate_inputs_zero():
     assert deflated_sharpe_ratio([0.01] * 10, 8) == 0.0  # T < 30
 
 def test_registry_scopes_isolate_counts(panel, refs):
-    from simulator import simulate
+    from lucid_alpha.engine.simulator import simulate
     reg = TrialRegistry()
     d0 = reg.count(panel.dataset_id, scope="scope-A")
     simulate("ts_mean(returns, 60)", panel, refs, (), settings=None)
@@ -88,8 +88,8 @@ def test_registry_scopes_isolate_counts(panel, refs):
 
 
 def test_scoped_dsr_differs_by_scope(panel, refs):
-    from simulator import simulate
-    import selection as sel
+    from lucid_alpha.engine.simulator import simulate
+    from lucid_alpha.stats import selection as sel
     old = sel.SCOPE
     try:
         sel.SCOPE = "scope-big"
@@ -110,8 +110,8 @@ def test_scoped_dsr_differs_by_scope(panel, refs):
 
 
 def test_simulate_logs_current_scope(panel, refs):
-    from simulator import simulate
-    import selection as sel
+    from lucid_alpha.engine.simulator import simulate
+    from lucid_alpha.stats import selection as sel
     old = sel.SCOPE
     try:
         sel.SCOPE = "scope-probe-xyz"
@@ -123,7 +123,7 @@ def test_simulate_logs_current_scope(panel, refs):
         sel.SCOPE = old
 
 def test_expected_real_adjustment_needs_min_records():
-    from calibration import expected_real_adjustment, expected_real_metrics
+    from lucid_alpha.stats.calibration import expected_real_adjustment, expected_real_metrics
     env = expected_real_adjustment(min_records=10 ** 9)
     assert env["bias"] == {} and env["n"] == 0 and env["fallback"] is True
     bias = {"sharpe": 1.0, "fitness": 0.5, "turnover_pct": -10.0, "drawdown_pct": -5.0}
@@ -135,7 +135,7 @@ def test_expected_real_adjustment_needs_min_records():
 
 
 def test_family_of_expression_tags():
-    from calibration import family_of_expression
+    from lucid_alpha.stats.calibration import family_of_expression
     assert family_of_expression("rank(ts_delta(ebitda, 63) / assets)") == "fundamental"
     assert family_of_expression("-ts_zscore(returns, 21)") == "microstructure"
     assert family_of_expression("-rank(ts_backfill(implied_volatility_put_10, 15) / ts_backfill(implied_volatility_call_10, 15))") == "derivatives"
@@ -145,7 +145,7 @@ def test_family_of_expression_tags():
 
 
 def test_family_adjustment_falls_back_when_thin():
-    import calibration
+    from lucid_alpha.stats import calibration
     env = calibration.expected_real_adjustment("microstructure")
     assert env["family"] in ("microstructure", "global")
     if env["family"] == "global":
@@ -155,7 +155,7 @@ def test_family_adjustment_falls_back_when_thin():
 
 
 def test_turnover_slope_gating_and_math():
-    import calibration
+    from lucid_alpha.stats import calibration
     assert calibration.turnover_slope(pool=[], min_points=4) is None
     tiny = [{"predicted_metrics": {"turnover_pct": t}, "real_metrics": {"turnover_pct": t - 1.0}}
             for t in (10.0, 20.0)]
@@ -175,8 +175,8 @@ def test_turnover_slope_gating_and_math():
 
 
 def test_promotion_expected_real_blocks_and_passes(panel, refs):
-    from simulator import simulate
-    from selection import TrialRegistry, promotion_eligible, DSR_PROMOTE
+    from lucid_alpha.engine.simulator import simulate
+    from lucid_alpha.stats.selection import TrialRegistry, promotion_eligible, DSR_PROMOTE
     rep = simulate("ts_decay_linear(-ts_zscore(returns, 21), 10)", panel, refs, (), settings=None)
     reg = TrialRegistry()
     mild = {"sharpe": 0.1, "fitness": 0.1}
@@ -190,13 +190,14 @@ def test_promotion_expected_real_blocks_and_passes(panel, refs):
 
 
 def test_turnover_slope_pooled_scope():
-    import calibration, os
+    from lucid_alpha.stats import calibration
+    import os
     s = calibration.turnover_slope(scope='submitted')
     assert s is not None and s['n'] == 8  # tracked pairs only, RR-29 artifact fit
     p = calibration.turnover_slope()  # default pooled
-    batch = os.path.exists(os.path.join('calibration', 'unsubmitted_sim_fce89a4b.jsonl'))
+    batch = os.path.exists(os.path.join('data', 'calibration', 'unsubmitted_sim_fce89a4b.jsonl'))
     import glob as _g
-    any_batch = bool(_g.glob(os.path.join('calibration', 'unsubmitted_sim_*.jsonl')))
+    any_batch = bool(_g.glob(os.path.join('data', 'calibration', 'unsubmitted_sim_*.jsonl')))
     if any_batch:
         assert p['n'] >= 40 and p['span'] >= 30.0
         assert abs(p['slope']) < 0.2  # flat law: bias ~additive, no TO dependence

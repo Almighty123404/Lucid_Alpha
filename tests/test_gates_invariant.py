@@ -7,10 +7,10 @@ otherwise. Tightening is allowed; loosening is a defect.
 """
 import numpy as np
 
-from config import (GATE_VERSION, GATE_INVARIANTS, get_cutoff,
+from lucid_alpha.core.config import (GATE_VERSION, GATE_INVARIANTS, get_cutoff,
                     subuniverse_cutoff)
-from simulator import _turnover_series
-from agents import dimension_check, _score
+from lucid_alpha.engine.simulator import _turnover_series
+from lucid_alpha.research.agents import dimension_check, _score
 
 
 def test_gate_version_pinned():

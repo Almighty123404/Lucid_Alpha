@@ -7,9 +7,9 @@ Each regression pins a historical bug so it cannot silently return:
 import numpy as np
 import pytest
 
-from simulator import (simulate, _weights_from_signal, _turnover_series,
+from lucid_alpha.engine.simulator import (simulate, _weights_from_signal, _turnover_series,
                        _universe_mask, _pnl_series, _rolling_self_corr)
-from config import SimulationSettings, subuniverse_cutoff
+from lucid_alpha.core.config import SimulationSettings, subuniverse_cutoff
 
 
 def test_turnover_is_gross_not_half():
@@ -28,7 +28,7 @@ def test_pnl_series_is_daily_not_cumulative():
 
 def test_truncation_cap_never_violated(panel):
     # Raw IV ratio: untruncated conc ~43% — binds at every cap level.
-    from fastexpr import eval_program, Env
+    from lucid_alpha.engine.fastexpr import eval_program, Env
     sig = eval_program(
         "ts_backfill(implied_volatility_put_10, 15) / ts_backfill(implied_volatility_call_10, 15)",
         Env(panel))
@@ -47,7 +47,7 @@ def test_thin_days_go_flat_not_stale():
 
 
 def test_book_gross_never_exceeds_book(panel):
-    from fastexpr import eval_program, Env
+    from lucid_alpha.engine.fastexpr import eval_program, Env
     sig = eval_program("-ts_zscore(returns, 21)", Env(panel))
     sig = np.where(np.isinf(sig), np.nan, sig).astype(np.float64)
     W = _weights_from_signal(sig, truncation=0.1)
@@ -94,7 +94,7 @@ def test_escape_requires_beating_every_ref(panel, refs):
 
 
 def test_config_window_is_4y():
-    from config import get_cutoff
+    from lucid_alpha.core.config import get_cutoff
     assert get_cutoff("self_corr_window_years") == 4
 
 

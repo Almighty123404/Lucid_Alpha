@@ -3,9 +3,9 @@ import os
 
 import pytest
 
-import selection
-from data_gen import generate
-from simulator import build_reference_pool
+from lucid_alpha.stats import selection
+from lucid_alpha.data.data_gen import generate
+from lucid_alpha.engine.simulator import build_reference_pool
 
 REF_EXPRS = [
     ("ref_mom60", "ts_mean(returns, 60)"),

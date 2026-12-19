@@ -1,5 +1,5 @@
 import numpy as np
-from data_gen import generate
+from lucid_alpha.data.data_gen import generate
 
 panel = generate(seed=11, n_stocks=600)
 f = panel.fields

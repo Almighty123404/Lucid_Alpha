@@ -11,7 +11,7 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-import config
+from lucid_alpha.core import config
 from fastexp.agents import AgentSession, ToolContext, call_tool, run_agent
 from fastexp.agents import tools as T
 from fastexp.agents.backends import ClaudeBackend, extract_expressions
@@ -104,7 +104,7 @@ def test_tools_never_touch_gates(ctx):
 
 
 def test_simulations_are_logged_trials(ctx):
-    import selection
+    from lucid_alpha.stats import selection
     n0 = selection.TrialRegistry().count(None, None)
     call_tool(ctx, "simulate_alpha", {"expression": GOOD})
     assert selection.TrialRegistry().count(None, None) == n0 + 1

@@ -1,5 +1,5 @@
 """Phase 2 dual-mode: Fast Gate bit-parity + High-Fidelity diagnostics."""
-from simulator import simulate
+from lucid_alpha.engine.simulator import simulate
 
 
 def test_fast_gate_default_bit_parity(panel, refs):
@@ -66,7 +66,7 @@ def test_fast_gate_ignores_execution_settings(panel, refs):
 
 def test_execution_settings_reject_nonfinite_numeric_values():
     import pytest
-    from config import ExecutionSettings
+    from lucid_alpha.core.config import ExecutionSettings
     for field in ("spread_bps", "urgency", "lambda_perm", "eta_temp",
                   "alpha", "max_participation", "commission_bps",
                   "portfolio_notional"):
@@ -84,8 +84,8 @@ def test_high_fidelity_reports_borrow_cost(panel, refs):
 
 def test_capacity_frontier_declines_and_gates_fill():
     import numpy as _np
-    from simulator import capacity_frontier
-    from config import DEFAULT_EXECUTION
+    from lucid_alpha.engine.simulator import capacity_frontier
+    from lucid_alpha.core.config import DEFAULT_EXECUTION
     rng = _np.random.default_rng(1)
     T, N = 250, 60
     R = 0.0008 + rng.normal(0, 0.01, (T, N))

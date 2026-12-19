@@ -1,7 +1,7 @@
 """Romano-Wolf / White / PBO tests on known-truth synthetic return series."""
 import numpy as np
 
-from selection import (white_reality_check, romano_wolf_stepm, pbo_diagnostic,
+from lucid_alpha.stats.selection import (white_reality_check, romano_wolf_stepm, pbo_diagnostic,
                        portfolio_screen)
 
 
@@ -69,8 +69,8 @@ def test_portfolio_screen_pass_fail():
     assert ok2 is False
 
 def test_promotion_stepm_wiring(panel, refs):
-    from simulator import simulate
-    from selection import TrialRegistry, promotion_eligible, DSR_PROMOTE
+    from lucid_alpha.engine.simulator import simulate
+    from lucid_alpha.stats.selection import TrialRegistry, promotion_eligible, DSR_PROMOTE
     rep = simulate("ts_decay_linear(-ts_zscore(returns, 21), 10)", panel, refs, (), settings=None)
     peers = [r["pnl"] for r in sorted(refs, key=lambda r: r["sharpe"], reverse=True)[:3]]
     elig, info = promotion_eligible(rep, TrialRegistry(), DSR_PROMOTE, "default", peer_pnls=peers)

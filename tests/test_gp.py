@@ -1,10 +1,10 @@
 """Phase 3 GP tests: grammar validity, operators, gatekeeper wiring."""
 import numpy as np
 
-from gp import (random_expr, crossover, mutate, pareto_front, evaluate, evolve,
+from lucid_alpha.research.gp import (random_expr, crossover, mutate, pareto_front, evaluate, evolve,
                 NODE_CAP)
-from agents import node_count, dimension_check, skeleton_of
-from fastexpr import parse
+from lucid_alpha.research.agents import node_count, dimension_check, skeleton_of
+from lucid_alpha.engine.fastexpr import parse
 
 
 def test_random_trees_valid_capped_clean():
@@ -50,7 +50,7 @@ def test_pareto_tail_gap_breaks_ties():
 
 
 def test_evaluate_attaches_tail_gap(panel, refs):
-    from gp import evaluate
+    from lucid_alpha.research.gp import evaluate
     r = evaluate("ts_decay_linear(-ts_zscore(returns, 21), 10)", panel, refs)
     assert r["status"] == "evaluated"
     assert isinstance(r["tail_gap"], float) and r["tail_gap"] == r["tail_gap"]
@@ -69,10 +69,10 @@ def test_evaluate_prunes_without_simulating():
 
 
 def test_mini_evolution_end_to_end(panel, refs):
-    import gp as _gp
+    from lucid_alpha.research import gp as _gp
     rng = np.random.default_rng(2)
     pop = [random_expr(rng) for _ in range(8)]
-    from selection import TrialRegistry
+    from lucid_alpha.stats.selection import TrialRegistry
     reg = TrialRegistry()
     before = reg.count(panel.dataset_id)
     hof, log = evolve(panel, refs, seed=2, population=8, generations=1)

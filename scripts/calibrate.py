@@ -1,5 +1,5 @@
-from data_gen import generate
-from simulator import build_reference_pool, simulate
+from lucid_alpha.data.data_gen import generate
+from lucid_alpha.engine.simulator import build_reference_pool, simulate
 from run import REF_EXPRS
 
 panel = generate(seed=11, n_stocks=600)

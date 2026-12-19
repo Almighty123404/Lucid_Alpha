@@ -1,7 +1,7 @@
 """Risk lens tests: textbook values, calibration behavior, integration."""
 import numpy as np
 
-from risk import (var_es_normal, var_es_t, var_es_historical, risk_report,
+from lucid_alpha.models.risk import (var_es_normal, var_es_t, var_es_historical, risk_report,
                   conditional_risk, exceedance_backtest, _t_ppf)
 
 
@@ -50,7 +50,7 @@ def test_conditional_shapes_and_warmup():
 
 
 def test_integration_report_keys(panel, refs):
-    from simulator import simulate
+    from lucid_alpha.engine.simulator import simulate
     rep = simulate("ts_decay_linear(-ts_zscore(returns, 21), 10)", panel, refs, (), settings=None)
     rr = rep["risk"]
     assert rr["n_days"] > 100
@@ -59,7 +59,7 @@ def test_integration_report_keys(panel, refs):
     assert rep["criteria"]["sharpe"]["pass"] in (True, False)  # gates untouched by lens
 
 def test_fit_nu_kurtosis_mapping():
-    from risk import fit_nu
+    from lucid_alpha.models.risk import fit_nu
     rng = np.random.default_rng(0)
     # Gaussian sample: thin tail -> high df (t -> normal limit)
     assert fit_nu(rng.normal(0, 1, 2000)) >= 10.0
@@ -70,14 +70,14 @@ def test_fit_nu_kurtosis_mapping():
 
 
 def test_risk_report_fits_nu_by_default(panel, refs):
-    from simulator import simulate
+    from lucid_alpha.engine.simulator import simulate
     rep = simulate("ts_decay_linear(-ts_zscore(returns, 21), 10)", panel, refs, (), settings=None)
     assert 4.0 <= rep["risk"]["nu"] <= 30.0
 
 
 def test_trade_lens_textbook_and_guards():
     import numpy as _np
-    from risk import trade_lens
+    from lucid_alpha.models.risk import trade_lens
     rng = _np.random.default_rng(0)
     x = rng.normal(0.001, 0.01, 1000)
     r = trade_lens(x)
@@ -97,7 +97,7 @@ def test_t_var_es_matches_unit_variance_t_quantiles():
     """Audit P1-5: sigma is the STANDARD DEVIATION, so the t scale is
     sigma*sqrt((nu-2)/nu). Compare with Monte Carlo on a unit-variance t6."""
     import numpy as _np
-    from risk import var_es_t
+    from lucid_alpha.models.risk import var_es_t
     rng = _np.random.default_rng(0)
     L = rng.standard_t(6, 400000) / _np.sqrt(1.5)
     q = _np.quantile(L, 0.99)
@@ -109,7 +109,7 @@ def test_t_var_es_matches_unit_variance_t_quantiles():
 def test_conditional_var_is_one_day_ahead():
     """Audit P1-6: day t's VaR must not use day t's loss."""
     import numpy as _np
-    from risk import conditional_risk
+    from lucid_alpha.models.risk import conditional_risk
     rng = _np.random.default_rng(3)
     x = _np.r_[0.0, rng.normal(0, 0.01, 600)]
     y = x.copy()

@@ -39,13 +39,13 @@ def test_settings_dict():
 
 @pytest.fixture(scope="module")
 def rep(panel):
-    from simulator import simulate
+    from lucid_alpha.engine.simulator import simulate
     return simulate("-ts_zscore(returns, 21)", panel, (), ())
 
 
 @pytest.fixture(scope="module")
 def run_dir(rep, tmp_path_factory):
-    from reporting import build_run_artifact
+    from lucid_alpha.reporting import build_run_artifact
     d, _ = build_run_artifact(rep, "rank(close)", seed=11, mode="fast_gate",
                               out_root=str(tmp_path_factory.mktemp("studio")))
     return d

@@ -3,8 +3,8 @@ import numpy as np
 
 
 def test_fidelity_report_runs_and_leakage_passes():
-    from data_gen import generate
-    from validate import fidelity_report, BENCH
+    from lucid_alpha.data.data_gen import generate
+    from lucid_alpha.validate import fidelity_report, BENCH
     panel = generate(seed=3, n_stocks=40, start="2020-01-01", end="2020-12-31")
     rep = fidelity_report(panel.dates, panel.fields, knowledge=None)
     assert set(rep["moments"]) == set(BENCH)
@@ -14,7 +14,7 @@ def test_fidelity_report_runs_and_leakage_passes():
 
 
 def test_distance_metrics_sane():
-    from validate import ks_2samp, w1_dist, js_div
+    from lucid_alpha.validate import ks_2samp, w1_dist, js_div
     rng = np.random.default_rng(0)
     x = rng.normal(0, 1, 3000)
     y = rng.normal(0, 1, 3000)
@@ -26,8 +26,8 @@ def test_distance_metrics_sane():
 
 
 def test_moment_directions():
-    from data_gen import generate
-    from validate import compute_moments
+    from lucid_alpha.data.data_gen import generate
+    from lucid_alpha.validate import compute_moments
     panel = generate(seed=3, n_stocks=40, start="2020-01-01", end="2020-12-31")
     m = compute_moments(panel.dates, panel.fields)
     # Small N=40/1yr fixture: kurtosis is noisy; binding fat-tail assert is

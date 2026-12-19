@@ -8,9 +8,9 @@ import time
 
 import numpy as np
 
-from data_gen import generate
-from simulator import _universe_mask as new_mask
-from config import UNIVERSES
+from lucid_alpha.data.data_gen import generate
+from lucid_alpha.engine.simulator import _universe_mask as new_mask
+from lucid_alpha.core.config import UNIVERSES
 
 
 def _old_mask(panel, universe, window=252, min_obs=20):
@@ -54,7 +54,7 @@ def test_universe_kernel_parity_post_warmup(big_panel):
 
 
 def test_topn_rows_clamps_bounds_and_excludes_nan():
-    from kernels import topn_rows
+    from lucid_alpha.engine.kernels import topn_rows
     scores = np.array([[1.0, np.nan, 2.0, np.nan]])
     assert topn_rows(scores, 99).tolist() == [[True, False, True, False]]
     assert not topn_rows(scores, 0).any()
