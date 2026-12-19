@@ -148,8 +148,11 @@ def ingest_companyfacts(con, cik, facts_payload, submissions=None, parser_versio
 def asof_facts(con, cik, decision_ts, strict=True):
     """Latest known canonical facts at a timestamp; strict excludes filed-only rows."""
     quality = "AND timestamp_quality = 'accepted_ts'" if strict else ""
+    # Partition by unit too (audit P2): a concept reported in more than one
+    # unit (USD vs shares, USD vs USD/shares) must not have one unit's value
+    # silently replace the other's. Output columns are unchanged.
     return con.execute(f"""SELECT concept, period_end, value, knowledge_ts, accession
         FROM sec_fact_revision WHERE cik = ? AND knowledge_ts <= ? {quality}
-        QUALIFY ROW_NUMBER() OVER (PARTITION BY concept, period_end
+        QUALIFY ROW_NUMBER() OVER (PARTITION BY concept, unit, period_end
           ORDER BY knowledge_ts DESC, fact_id DESC) = 1
-        ORDER BY concept, period_end""", [int(cik), decision_ts]).fetchall()
+        ORDER BY concept, period_end, unit""", [int(cik), decision_ts]).fetchall()
