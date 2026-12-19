@@ -69,39 +69,62 @@ def haircut_sharpe(observed, n_trials, n_obs_years=2.0):
     return round(max(observed - emax, 0.0), 4)
 
 
+def _window_stats(rep, panel, start, end):
+    """Metrics of one full-panel simulation restricted to [start, end].
+
+    Audit P2: slicing the PANEL before simulating threw away the warm-up a
+    120-day window needs, so half the test year printed no position. Signals
+    are computed on the full (causal) panel and only the PnL is windowed.
+    """
+    from simulator import _metrics_from_weights
+    idx = np.where((panel.dates >= np.datetime64(start)) & (panel.dates <= np.datetime64(end)))[0]
+    a, b = int(idx[0]), int(idx[-1]) + 1
+    m = _metrics_from_weights(rep["_report"]["weights"], panel.fields["returns"], window=(a, b))
+    return m
+
+
 def main():
     from selection import set_scope
     set_scope("walkforward")  # scoped registry: WF trials tax only WF multiplicity
     panel = generate(seed=11, n_stocks=1000)
     train = slice_panel(panel, "2020-01-01", "2021-12-31")
-    test = slice_panel(panel, "2022-01-01", "2022-12-31")
     refs_tr = build_reference_pool(train, REF_EXPRS, settings=None)
-    refs_te = build_reference_pool(test, REF_EXPRS, settings=None)
 
     rows = []
+    n_cand = len(CANDIDATES) + len(ZOO)
     for name, expr in CANDIDATES + ZOO:
-        tr = simulate(expr, train, refs_tr, (), settings=None)
-        te = simulate(expr, test, refs_te, (), settings=None)
+        # TRAIN: the train-only panel (no 2022 data exists for it at all).
+        tr = simulate(expr, train, refs_tr, (), settings=None, gate_period="FULL")
+        # TEST: full causal panel, PnL windowed to 2022.
+        full = simulate(expr, panel, (), (), settings=None, gate_period="FULL")
+        err = tr.get("error") or full.get("error")
         ts = tr["metrics"]["sharpe"] if not tr.get("error") else 0.0
-        es = te["metrics"]["sharpe"] if not te.get("error") else 0.0
+        if full.get("error"):
+            es, ef = 0.0, 0.0
+        else:
+            tm = _window_stats(full, panel, "2022-01-01", "2022-12-31")
+            es, ef = tm["sharpe"], tm["fitness"]
         rows.append({"name": name, "train_sharpe": round(ts, 3), "test_sharpe": round(es, 3),
                      "decay": round(ts - es, 3),
-                     "test_pass": bool(te.get("passed")),
-                     "test_fitness": round(te["metrics"]["fitness"], 3) if not te.get("error") else 0.0,
-                     "error": tr.get("error") or te.get("error")})
-    for r in rows:
-        r["haircut_test_sharpe"] = haircut_sharpe(r["test_sharpe"], len(CANDIDATES) + len(ZOO), 1.0)
+                     # Sharpe/Fitness gates on the untouched test year
+                     "test_pass": bool(es > 1.25 and ef > 1.0),
+                     "test_fitness": round(ef, 3),
+                     # Selection haircut belongs to the TRAIN statistic that
+                     # was used to pick among n candidates (audit P2).
+                     "haircut_train_sharpe": haircut_sharpe(ts, n_cand, 2.0),
+                     "error": err})
     rows.sort(key=lambda r: r["train_sharpe"], reverse=True)
     winner = next((r for r in rows if r["name"] in dict(CANDIDATES)), None)
     zoo_best = max((r for r in rows if r["name"] in dict(ZOO)), key=lambda r: r["test_sharpe"])
 
-    print(f"{'alpha':<12}{'train_S':>9}{'test_S':>9}{'decay':>8}{'haircut':>9}{'test_pass':>11}")
+    print(f"{'alpha':<12}{'train_S':>9}{'haircut':>9}{'test_S':>9}{'decay':>8}{'test_pass':>11}")
     for r in rows:
-        print(f"{r['name']:<12}{r['train_sharpe']:>9.2f}{r['test_sharpe']:>9.2f}"
-              f"{r['decay']:>8.2f}{r['haircut_test_sharpe']:>9.2f}{str(r['test_pass']):>11}")
+        print(f"{r['name']:<12}{r['train_sharpe']:>9.2f}{r['haircut_train_sharpe']:>9.2f}"
+              f"{r['test_sharpe']:>9.2f}{r['decay']:>8.2f}{str(r['test_pass']):>11}")
     print(f"\nWalk-forward verdict: selected '{winner['name']}' (best train) test_S={winner['test_sharpe']:.2f} "
           f"vs zoo-best '{zoo_best['name']}' test_S={zoo_best['test_sharpe']:.2f} -> "
           f"{'BEATS zoo' if winner['test_sharpe'] > zoo_best['test_sharpe'] else 'does NOT beat zoo'}")
+    print("NOTE: synthetic panel (see data_caveats) -- plumbing evidence only.")
 
     outdir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "reports")
     os.makedirs(outdir, exist_ok=True)
