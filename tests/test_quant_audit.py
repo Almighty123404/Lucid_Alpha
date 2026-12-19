@@ -139,3 +139,19 @@ def test_null_panel_has_no_edges_and_is_labelled():
     assert "NULL" in b.data_caveats[0] and "SYNTHETIC" in a.data_caveats[0]
     rep = simulate("rank(close)", b)
     assert rep["data_caveats"] == b.data_caveats
+
+
+def test_brain_check_diagnostics_never_gate(med_panel):
+    rep = simulate("rank(-ts_delta(close, 5))", med_panel)
+    bc = rep["brain_checks"]
+    for k in ("LOW_2Y_SHARPE", "IS_LADDER_SHARPE", "LOW_RETURNS",
+              "LOW_ROBUST_UNIVERSE_SHARPE", "LOW_ROBUST_UNIVERSE_RETURNS"):
+        assert k in bc, k
+    assert bc["IS_LADDER_SHARPE"]["value"] == min(r["sharpe"] for r in bc["IS_LADDER_SHARPE"]["rungs"])
+    assert bc["LOW_RETURNS"]["value"] == pytest.approx(rep["metrics"]["returns_pct"], abs=1e-3)
+    assert bc["LOW_RETURNS"]["pass"] is None  # threshold unknown -> report only
+    strict = simulate("rank(-ts_delta(close, 5))", med_panel,
+                      cutoffs={"brain_2y_sharpe_min": 99.0, "brain_returns_min_pct": 999.0})
+    assert strict["brain_checks"]["LOW_2Y_SHARPE"]["pass"] is False
+    assert strict["brain_checks"]["LOW_RETURNS"]["pass"] is False
+    assert strict["passed"] == rep["passed"]  # diagnostics never change the verdict
