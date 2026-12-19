@@ -20,3 +20,6 @@ calibration/unsubmitted_sim_*.jsonl
 calibration/secondsim_records.jsonl
 calibration/g6_coverage.jsonl
 calibration/g7_events.jsonl
+
+# Agent session transcripts (contain raw expressions; local only)
+reports/agent_sessions/

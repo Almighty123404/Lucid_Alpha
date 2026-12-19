@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Lucid Alpha · Agents</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="/static/agents.css">
+</head>
+<body>
+<header class="ag-top">
+  <div class="ag-brand"><span class="ag-logo">ƒ</span> Lucid Alpha <span class="ag-dim">Agents</span></div>
+  <nav class="ag-nav">
+    <span id="ag-backend" class="ag-pill">checking backend…</span>
+    <a href="/" class="ag-link">Studio</a>
+  </nav>
+</header>
+
+<main class="ag-layout">
+  <!-- left: compose -->
+  <section class="ag-col">
+    <div class="ag-card">
+      <h2>Persona</h2>
+      <div id="ag-personas" class="ag-personas" role="radiogroup" aria-label="Agent persona"></div>
+    </div>
+
+    <div class="ag-card">
+      <h2><label for="ag-goal">Goal</label></h2>
+      <textarea id="ag-goal" rows="4" spellcheck="true"
+        placeholder="e.g. Find a quality alpha using EBITDA and leverage that passes all gates"></textarea>
+      <div id="ag-starters" class="ag-starters"></div>
+      <div class="ag-grid">
+        <label>Starting expression <span class="ag-dim">(optional)</span>
+          <input id="ag-expr" class="ag-mono" placeholder="-ts_zscore(returns, 5)" maxlength="2000">
+        </label>
+        <label>Run to focus on <span class="ag-dim">(optional)</span>
+          <input id="ag-run" class="ag-mono" placeholder="run_id" maxlength="128">
+        </label>
+        <label>Engine
+          <select id="ag-engine">
+            <option value="auto">Auto</option>
+            <option value="anthropic">Claude</option>
+            <option value="offline">Offline planner</option>
+          </select>
+        </label>
+        <label>Simulation budget
+          <input id="ag-sims" type="number" min="0" max="50" value="8">
+        </label>
+        <label>Tool rounds
+          <input id="ag-steps" type="number" min="1" max="40" value="12">
+        </label>
+        <label>Seed
+          <input id="ag-seed" type="number" min="0" value="11">
+        </label>
+      </div>
+      <p class="ag-note">Every simulation is logged as a trial and deflates later Sharpe ratios. Gates stay frozen.</p>
+      <div class="ag-actions">
+        <button id="ag-start" class="ag-btn ag-primary">Start agent</button>
+        <button id="ag-stop" class="ag-btn ag-danger" disabled>Stop</button>
+      </div>
+    </div>
+
+    <div class="ag-card">
+      <h2>Sessions</h2>
+      <div id="ag-sessions" class="ag-sessions ag-dim">No sessions yet.</div>
+    </div>
+  </section>
+
+  <!-- right: live timeline -->
+  <section class="ag-col">
+    <div class="ag-card ag-timeline-card">
+      <div class="ag-head">
+        <h2>Timeline</h2>
+        <span id="ag-status" class="ag-pill">idle</span>
+      </div>
+      <div id="ag-runs" class="ag-runs"></div>
+      <ol id="ag-timeline" class="ag-timeline" aria-live="polite">
+        <li class="ag-empty">Pick a persona, describe a goal, and start the agent.</li>
+      </ol>
+      <form id="ag-followup" class="ag-followup" hidden>
+        <input id="ag-followup-text" placeholder="Follow up… e.g. try sector neutralization instead" maxlength="4000">
+        <button class="ag-btn">Send</button>
+      </form>
+    </div>
+  </section>
+</main>
+<script src="/static/agents.js"></script>
+</body>
+</html>

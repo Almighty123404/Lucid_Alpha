@@ -16,6 +16,8 @@ The project combines:
 - A Brain-shaped backtest pipeline with frozen promotion gates.
 - Fast Gate and High-Fidelity execution lenses.
 - Agent teams that propose, diagnose, optimize, and compare alpha expressions.
+- AI agents (Claude or an offline planner) that drive the pipeline through typed
+  tools, in the Web Studio, CLI, SDK, and over MCP.
 - Deflated Sharpe, multiple-testing, probability-of-backtest-overfitting, and
   promotion-lineage controls.
 - Privacy-aware run artifacts, static reports, and an interactive dashboard.
@@ -40,6 +42,7 @@ implementation.
 - [Simulation and Configuration](#simulation-and-configuration)
 - [Command-Line Interface](#command-line-interface)
 - [Web Studio & Python SDK](#web-studio--python-sdk)
+- [AI Agents](#ai-agents)
 - [Competition Workflow](#competition-workflow)
 - [Run Artifacts](#run-artifacts)
 - [Dashboard and Reports](#dashboard-and-reports)
@@ -580,6 +583,23 @@ so they are byte-compatible with CLI and Studio runs.
 > The Web Studio adds `fastapi`, `uvicorn`, `websockets`, `python-multipart`, and
 > `httpx` (test client) to `requirements.txt`; the core engine and test suite
 > remain dependency-light.
+
+## AI Agents
+
+An agent layer (`fastexp/agents/`) lets an AI agent drive the whole pipeline:
+validate expressions, simulate them, read gate results, apply targeted fixes,
+and check promotion. It runs on Claude when Anthropic credentials are present
+(`ant auth login` or `ANTHROPIC_API_KEY`) and falls back to a deterministic
+offline planner otherwise, so it works in CI and without network access.
+
+- Web Studio: `python -m fastexp.server`, then open `/agents`.
+- CLI: `python -m fastexp.cli agent --goal "Find a quality alpha that passes all gates"`.
+- SDK: `fe.agent("...", persona="optimizer", expression="-ts_zscore(returns, 5)")`.
+- MCP (Claude Code, Claude Desktop): `python -m fastexp.mcp_server`.
+
+Personas: researcher, optimizer, auditor, copilot. Agents cannot change gates,
+every agent simulation is a logged trial (so DSR stays honest), and each
+session has a simulation budget. Full guide: [docs/AGENTS.md](docs/AGENTS.md).
 
 ## Competition Workflow
 

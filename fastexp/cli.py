@@ -6,6 +6,8 @@ Commands:
   batch     --input alphas.jsonl [--seed 11] [--output reports/runs] [--include-private]
   compare   --run-id A --run-id B [--output reports/runs]
   audit     --run-id A
+  agent     --goal "..." [--persona researcher|optimizer|auditor|copilot] [--backend auto|anthropic|offline]
+            [--expr EXPR] [--run-id ID] [--max-simulations 8] [--max-steps 12] [--json]
 
 Machine-parseable plaintext summary by default; diagnostic detail behind --verbose.
 """
@@ -156,6 +158,57 @@ def cmd_audit(args):
     print(f"VERDICT  : {'PASS' if not missing and (not prov.get('expression') or manifest['private_data']) else 'FAIL'}")
 
 
+def _print_event(ev):
+    t = ev["type"]
+    if t == "assistant":
+        print(f"\n{ev['text']}")
+    elif t == "thinking":
+        print(f"  (thinking) {ev['text'][:300]}")
+    elif t == "tool_call":
+        args = json.dumps(ev.get("input", {}))
+        print(f"  -> {ev['name']} {args[:160]}")
+    elif t == "tool_result":
+        print(f"  <- {ev['name']}: {ev.get('summary', '')}")
+    elif t == "run":
+        print(f"  RUN {ev['run_id']} {ev['status']}")
+    elif t == "error":
+        print(f"ERROR: {ev['text']}")
+
+
+def cmd_agent(args):
+    from fastexp.agents import AgentSession
+    settings = _settings_dict(args) or {}
+    context = {}
+    if args.expr:
+        context["expression"] = args.expr
+    if args.run_id:
+        context["run_id"] = args.run_id
+    goal = args.goal or ""
+    if not goal and not context:
+        raise SystemExit("agent: give --goal, --expr or --run-id")
+    s = AgentSession(goal, args.persona, args.backend, max_steps=args.max_steps,
+                     max_simulations=args.max_simulations, dataset=args.dataset,
+                     seed=args.seed, mode=args.mode, settings=settings, context=context,
+                     include_private=args.include_private, runs_dir=args.output,
+                     persist=args.save_transcript)
+    if not args.json:
+        print(f"AGENT    : {s.persona.name} ({s.backend_kind})")
+        s.subscribe(_print_event)
+    s.run()
+    s.close()
+    if args.json:
+        print(json.dumps(s.snapshot(), default=str, indent=2))
+        return
+    print("-" * 40)
+    print(s.final_text or "")
+    print("-" * 40)
+    print(f"STATUS   : {s.status}")
+    print(f"BEST     : {s.best.get('run_id') or '-'}")
+    print(f"SIMS     : {s.ctx.simulations_used}/{s.ctx.max_simulations}")
+    if s.status == "ERROR":
+        raise SystemExit(1)
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="fastexp")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -199,9 +252,32 @@ def main(argv=None):
     a.add_argument("--run-id", required=True)
     a.add_argument("--output", default="reports/runs")
 
+    ag = sub.add_parser("agent", help="run an AI research agent over the pipeline")
+    ag.add_argument("--goal", default="")
+    ag.add_argument("--persona", default="researcher",
+                    choices=["researcher", "optimizer", "auditor", "copilot"])
+    ag.add_argument("--backend", default="auto", choices=["auto", "anthropic", "offline"])
+    ag.add_argument("--expr", default=None, help="expression to start from (context)")
+    ag.add_argument("--run-id", default=None, help="run to focus on (context)")
+    ag.add_argument("--max-simulations", type=int, default=8)
+    ag.add_argument("--max-steps", type=int, default=12)
+    ag.add_argument("--seed", type=int, default=11)
+    ag.add_argument("--dataset", default="synthetic", choices=["synthetic", "real"])
+    ag.add_argument("--mode", default="fast_gate", choices=["fast_gate", "high_fidelity"])
+    ag.add_argument("--universe", default=None, choices=["TOP3000", "TOP1000", "TOP500", "TOP200"])
+    ag.add_argument("--neutralization", default=None,
+                    choices=["NONE", "MARKET", "SECTOR", "INDUSTRY", "SUBINDUSTRY", "COUNTRY", "EXCHANGE"])
+    ag.add_argument("--truncation", type=float, default=None)
+    ag.add_argument("--decay", type=int, default=None)
+    ag.add_argument("--output", default="reports/runs")
+    ag.add_argument("--include-private", action="store_true")
+    ag.add_argument("--save-transcript", action="store_true",
+                    help="write the event log to reports/agent_sessions/<id>.jsonl")
+    ag.add_argument("--json", action="store_true", help="print the full session as JSON")
+
     args = p.parse_args(argv)
     {"simulate": cmd_simulate, "batch": cmd_batch,
-     "compare": cmd_compare, "audit": cmd_audit}[args.cmd](args)
+     "compare": cmd_compare, "audit": cmd_audit, "agent": cmd_agent}[args.cmd](args)
 
 
 if __name__ == "__main__":

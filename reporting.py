@@ -372,9 +372,20 @@ def build_run_artifact(rep, expr, *, seed, mode, include_private=False,
                        panel=None):
     extra = extra or {}
     expr_hash = hash_expr(expr)
-    run_id = make_run_id(expr_hash)
-    run_dir = os.path.join(out_root, run_id)
-    os.makedirs(run_dir, exist_ok=True)
+    base_id = make_run_id(expr_hash)
+    os.makedirs(out_root, exist_ok=True)
+    # Claim the run directory atomically: the same expression simulated twice
+    # in one second (agents, batches, concurrent Studio jobs) must never
+    # overwrite an existing immutable artifact. Collisions get a _2, _3 suffix.
+    n = 1
+    while True:
+        run_id = base_id if n == 1 else f"{base_id}_{n}"
+        run_dir = os.path.join(out_root, run_id)
+        try:
+            os.mkdir(run_dir)
+            break
+        except FileExistsError:
+            n += 1
 
     manifest = _manifest(rep, expr, seed, mode, include_private, run_id)
     validate_manifest(manifest)
