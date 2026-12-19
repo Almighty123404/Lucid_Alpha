@@ -115,7 +115,8 @@ def _save_cache(path, requested, dates, cols, kept):
     np.savez(tmp, dates=np.asarray(dates, dtype="datetime64[D]"),
              requested=np.asarray(sorted(requested), dtype=str),
              kept=np.asarray(kept, dtype=str),
-             **{f"col_{k}": np.asarray(cols[k], dtype=np.float64) for k in _CACHE_COLS})
+             **{f"col_{k}": np.asarray(cols.get(k, cols["close"]), dtype=np.float64)
+                for k in _CACHE_COLS})  # adjclose falls back to close
     os.replace(tmp, path)
 
 
