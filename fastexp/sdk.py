@@ -172,38 +172,58 @@ class Run:
         return f"<Run {self.run_id} status={self.status} passed={self.passed}>"
 
 
-def simulate(expr, *, dataset="synthetic", mode="fast_gate", seed=11,
-             universe=None, neutralization=None, truncation=None, decay=None,
-             include_private=False, out_root=None):
-    """Run one expression through the engine and return a :class:`Run`.
-
-    Mirrors `python -m fastexp.cli simulate --expr <expr> ...`; artifacts land in
-    `reports/runs/<run_id>/` (or `out_root` if provided).
-    """
+def _run(expr, panel, refs, *, mode, seed, settings, include_private, out_root):
     from simulator import simulate as _engine
     from reporting import build_run_artifact
+    from .cli import _extra
 
-    panel = _build_panel(dataset, seed)
-    rep = _engine(expr, panel, (), (), settings=_settings_dict(universe, neutralization,
-                                                               truncation, decay),
-                  mode=mode)
+    rep = _engine(expr, panel, refs, (), settings=settings, mode=mode)
     run_dir, _ = build_run_artifact(rep, expr, seed=seed, mode=mode,
                                     include_private=include_private,
+                                    extra=_extra(rep, expr),
                                     out_root=str(out_root or _DEFAULT_OUT))
     return Run(run_dir, rep=rep, expr=expr)
 
 
+def _refs(panel, settings, use_refs):
+    if not use_refs:
+        return []
+    from simulator import build_reference_pool
+    return build_reference_pool(panel, settings=settings, log_trials=False)
+
+
+def simulate(expr, *, dataset="synthetic", mode="fast_gate", seed=11,
+             universe=None, neutralization=None, truncation=None, decay=None,
+             include_private=False, out_root=None, use_refs=True):
+    """Run one expression through the engine and return a :class:`Run`.
+
+    Mirrors `python -m fastexp.cli simulate --expr <expr> ...` (same reference
+    pool for the self-correlation gate and the same DSR/expected-real extras);
+    artifacts land in `reports/runs/<run_id>/` (or `out_root` if provided).
+    `use_refs=False` mirrors `--no-refs`.
+    """
+    settings = _settings_dict(universe, neutralization, truncation, decay)
+    panel = _build_panel(dataset, seed)
+    return _run(expr, panel, _refs(panel, settings, use_refs), mode=mode, seed=seed,
+                settings=settings, include_private=include_private, out_root=out_root)
+
+
 def batch(expressions, *, dataset="synthetic", mode="fast_gate", seed=11,
           universe=None, neutralization=None, truncation=None, decay=None,
-          include_private=False, out_root=None):
-    """Run several expressions and return a list of :class:`Run`."""
-    runs = []
-    for expr in expressions:
-        runs.append(simulate(expr, dataset=dataset, mode=mode, seed=seed,
-                             universe=universe, neutralization=neutralization,
-                             truncation=truncation, decay=decay,
-                             include_private=include_private, out_root=out_root))
-    return runs
+          include_private=False, out_root=None, use_refs=True):
+    """Run several expressions and return a list of :class:`Run`.
+
+    The panel and reference pool are built once for the whole batch.
+    """
+    expressions = list(expressions)
+    if not expressions:
+        return []
+    settings = _settings_dict(universe, neutralization, truncation, decay)
+    panel = _build_panel(dataset, seed)
+    refs = _refs(panel, settings, use_refs)
+    return [_run(e, panel, refs, mode=mode, seed=seed, settings=settings,
+                 include_private=include_private, out_root=out_root)
+            for e in expressions]
 
 
 def agent(goal="", *, persona="researcher", backend="auto", expression=None, run_id=None,

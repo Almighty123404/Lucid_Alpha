@@ -483,6 +483,35 @@ python -m fastexp.cli batch \
 
 Blank lines are skipped. Each valid expression receives its own run artifact.
 
+Each line may also carry a `name`, `family`, `hypothesis`, and its own settings
+(nested under `settings` or as top-level keys such as `decay` or
+`neutralization`); per-line settings override the batch-wide flags:
+
+```json
+{"name": "mom_q", "family": "momentum", "hypothesis": "slow drift persists", "expression": "rank(ts_zscore(close, 60))", "decay": 2, "neutralization": "SUBINDUSTRY"}
+```
+
+`name` and `family` are recorded in the run manifest; `hypothesis` only with
+`--include-private`. Every run also gets a `run_key` (hash of expression, full
+settings, dataset and mode). `--resume` skips lines whose `run_key` already has
+a finished run under `--output`, so an interrupted batch can be restarted. A
+line that fails (bad settings, engine error) is recorded as an `ERROR` run and
+the batch continues. Each run prints a `RESULT_JSON {...}` line with its run
+id and status for programmatic callers.
+
+By default `simulate` and `batch` load the fixed reference pool so the
+self-correlation gate is evaluated; `--no-refs` skips it and marks the gate
+`NOT EVALUATED`.
+
+### Summarize runs
+
+```bash
+python -m fastexp.cli report --output reports/runs [--status PASS] [--family momentum] [--csv runs.csv]
+```
+
+Prints one row per run (status, labels, settings, Sharpe, Fitness, turnover,
+failed gates) sorted by family and fitness.
+
 ### Compare two runs
 
 `compare` accepts run-directory paths and writes a JSON metric comparison:

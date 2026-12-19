@@ -2,7 +2,7 @@ import json
 import sys
 
 from data_gen import generate
-from simulator import build_reference_pool
+from simulator import build_reference_pool, DEFAULT_REF_EXPRS
 from agents import make_teams
 from competition import Competition
 
@@ -12,16 +12,7 @@ try:
 except ImportError:
     HAS_REAL = False
 
-REF_EXPRS = [
-    ("ref_mom60", "ts_mean(returns, 60)"),
-    ("ref_rev5", "-ts_zscore(returns, 5)"),
-    ("ref_quality", "rank(ts_backfill(ebitda, 63) / ts_backfill(assets, 63))"),
-    ("ref_volume_spike", "rank(volume / ts_mean(volume, 20))"),
-    ("ref_mom120", "ts_zscore(close, 120)"),
-    ("ref_lowvol", "-rank(ts_std_dev(returns, 20))"),
-    ("ref_asset_turnover", "rank(ts_backfill(sales, 63) / ts_backfill(assets, 63))"),
-    ("ref_highvol", "rank(ts_std_dev(returns, 20))"),
-]
+REF_EXPRS = DEFAULT_REF_EXPRS
 
 
 def main():

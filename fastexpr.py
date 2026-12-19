@@ -1608,6 +1608,35 @@ def _eval_call(node, env):
     raise WQError(f"Unknown operator '{name}'")
 
 
+_KNOWN_OPERATORS = None
+
+
+def known_operators():
+    """Sorted names of every operator _eval_call implements.
+
+    Derived from this module's own dispatch chain (``name == '...'`` and
+    ``name in (...)`` tests inside ``_eval_call``) so UIs and agents can list
+    operators without a hand-maintained copy drifting from the engine.
+    """
+    global _KNOWN_OPERATORS
+    if _KNOWN_OPERATORS is None:
+        import ast
+        import inspect
+        tree = ast.parse(inspect.getsource(_eval_call))
+        names = set()
+        for node in ast.walk(tree):
+            if not (isinstance(node, ast.Compare) and isinstance(node.left, ast.Name)
+                    and node.left.id == 'name' and len(node.ops) == 1):
+                continue
+            comp = node.comparators[0]
+            if isinstance(node.ops[0], ast.Eq) and isinstance(comp, ast.Constant):
+                names.add(comp.value)
+            elif isinstance(node.ops[0], ast.In) and isinstance(comp, (ast.Tuple, ast.List, ast.Set)):
+                names.update(e.value for e in comp.elts if isinstance(e, ast.Constant))
+        _KNOWN_OPERATORS = sorted(n for n in names if isinstance(n, str))
+    return list(_KNOWN_OPERATORS)
+
+
 def _eval_call_scoped(node, env, scope):
     return _eval_with_scope(node, env, scope)
 

@@ -1,5 +1,4 @@
 import os
-import pickle
 
 import numpy as np
 import yfinance as yf
@@ -93,34 +92,65 @@ def _filter_universe(dates, cols, tickers, min_coverage=0.7):
     return dates_f, cols_f, filtered_tickers
 
 
+_CACHE_COLS = ("open", "high", "low", "close", "volume")
+
+
+def _save_cache(path, requested, dates, cols, kept):
+    """Write the filtered download as a plain .npz (no pickle, atomic rename).
+
+    The cache records BOTH the requested tickers (the cache key) and the kept
+    tickers (after the coverage filter). Comparing the request against the
+    kept list made every cache hit fail whenever a ticker was filtered out.
+    """
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    tmp = path + ".tmp.npz"
+    np.savez(tmp, dates=np.asarray(dates, dtype="datetime64[D]"),
+             requested=np.asarray(sorted(requested), dtype=str),
+             kept=np.asarray(kept, dtype=str),
+             **{f"col_{k}": np.asarray(cols[k], dtype=np.float64) for k in _CACHE_COLS})
+    os.replace(tmp, path)
+
+
+def _load_cache(path, requested):
+    """Return (dates, cols, kept) or None when absent, unreadable or stale."""
+    if not os.path.exists(path):
+        return None
+    try:
+        with np.load(path, allow_pickle=False) as z:
+            if list(z["requested"]) != sorted(requested):
+                return None
+            cols = {k: z[f"col_{k}"] for k in _CACHE_COLS}
+            return z["dates"], cols, [str(t) for t in z["kept"]]
+    except (OSError, KeyError, ValueError):
+        return None
+
+
 def generate_real_panel(seed=7, n_stocks=200, start="2020-01-01", end="2022-12-31",
                         tickers=None, cache_path=None, use_cache=True):
     rng = np.random.default_rng(seed)
 
     if tickers is None:
-        tickers = DEFAULT_TICKERS[: max(n_stocks, len(DEFAULT_TICKERS))]
-        tickers = tickers[:n_stocks]
+        tickers = DEFAULT_TICKERS[:n_stocks]
     else:
         tickers = list(tickers)[:n_stocks]
+    # De-duplicate (order-preserving) after slicing so the default request keeps
+    # the same 195 unique names it always downloaded; DEFAULT_TICKERS repeats
+    # NFLX/CHTR/MAR/NTRS/CMCSA within its first 200 entries.
+    tickers = list(dict.fromkeys(tickers))
 
     if cache_path is None:
         import hashlib
         ticker_key = hashlib.sha256(",".join(sorted(tickers)).encode()).hexdigest()[:12]
         safe = f"{start}_{end}_{len(tickers)}_{ticker_key}"
-        cache_path = os.path.join(os.path.dirname(__file__), "cache", f"yfinance_{safe}.pkl")
-    if use_cache and os.path.exists(cache_path):
-        with open(cache_path, "rb") as f:
-            cached = pickle.load(f)
-        if sorted(cached.get("tickers", [])) != sorted(tickers):
-            raise ValueError("real-data cache ticker metadata does not match request")
-        dates, cols, kept = cached["dates"], cached["cols"], cached["tickers"]
+        cache_path = os.path.join(os.path.dirname(__file__), "cache", f"yfinance_{safe}.npz")
+    cached = _load_cache(cache_path, tickers) if use_cache else None
+    if cached is not None:
+        dates, cols, kept = cached
     else:
         dates, cols, kept = _download_ohlcv(tickers, start, end)
         dates, cols, kept = _filter_universe(dates, cols, kept)
         if use_cache:
-            os.makedirs(os.path.dirname(cache_path), exist_ok=True)
-            with open(cache_path, "wb") as f:
-                pickle.dump({"dates": dates, "cols": cols, "tickers": kept}, f)
+            _save_cache(cache_path, tickers, dates, cols, kept)
 
     T, N = cols["close"].shape
     close = cols["close"].astype(np.float64)

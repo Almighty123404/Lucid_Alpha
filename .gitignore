@@ -4,6 +4,7 @@ __pycache__/
 venv/
 # Downloaded market-data snapshots (regenerable via run.py --real)
 cache/*.pkl
+cache/*.npz
 # Regenerable competition outputs (re-run run.py to reproduce)
 reports/round_*.json
 reports/leaderboard.json
