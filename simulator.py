@@ -17,7 +17,10 @@ from fastexpr import parse, parse_program, eval_node, eval_program, Env, WQError
 from config import (SimulationSettings, ExecutionSettings, DEFAULT_SETTINGS, DEFAULT_EXECUTION, CUTOFFS as _CFG_CUTOFFS,
                     get_cutoff, subuniverse_cutoff, UNIVERSES)
 
-warnings.filterwarnings('ignore')
+# NaN-heavy panels make NumPy emit RuntimeWarnings ("Mean of empty slice",
+# divide-by-zero) by design. Silence only those; a blanket filter at import
+# hid every warning in the whole process (deprecations included).
+warnings.filterwarnings('ignore', category=RuntimeWarning)
 
 # Legacy float map kept for `from simulator import CUTOFFS` consumers.
 CUTOFFS = {k: v["value"] for k, v in _CFG_CUTOFFS.items()
@@ -45,8 +48,13 @@ def _shift_rows(W, k=1):
 
 
 # ---------------------------------------------------------------- stage 2-3
-def _signal_from_expr(expr_str, panel, verify=True):
-    env = Env(panel, verify_units=verify)
+def _signal_from_expr(expr_str, panel, verify=True, cs_mask=None):
+    """Evaluate the expression. cs_mask (T,N bool), when given, restricts
+    every CROSS-SECTIONAL operator (rank, zscore, group_*, quantile, ...) to
+    the point-in-time tradable universe, so out-of-universe and delisted
+    names never enter a cross-section (audit P1-4; Brain semantics).
+    Time-series operators still see each name's full history."""
+    env = Env(panel, verify_units=verify, cs_mask=cs_mask)
     try:
         sig = eval_program(expr_str, env)
     except WQError:
@@ -96,6 +104,10 @@ def _universe_mask(panel, universe, window=252, min_obs=20):
     for t in range(1, min(min_obs, T)):
         with np.errstate(invalid='ignore'):
             scores[t] = np.nanmean(liq[:t], axis=0)
+    # Audit P1-3: a name with no liquidity print on the last known day
+    # (t-1: delisted / halted / not yet listed) is not a candidate, however
+    # liquid it was before; its trailing mean must not hold a top-N slot.
+    scores[1:] = np.where(np.isfinite(liq[:-1]), scores[1:], np.nan)
     from kernels import topn_rows
     return topn_rows(scores, size)
 
@@ -364,7 +376,9 @@ def _high_fidelity_report(Wd, R, adv, exec_cfg, borrow_fee=None, book_size=1.0, 
         effective[t] = effective[t - 1] + dWf[t]
     Wfd = effective
     need = np.abs(order) > 1e-12 * scale
-    sigma = _roll_std_plain(R, 20)
+    # Audit P2: impact sigma must be known BEFORE the day's trade: lag the
+    # trailing 20d std by one day (it previously included day t's return).
+    sigma = np.vstack([np.zeros((1, N)), _roll_std_plain(R, 20)[:-1]])
     pf = np.where(need & adv_ok, np.abs(dWf) / np.maximum(liquidity, 1e-12), 0.0)
     bps = (float(exec_cfg["spread_bps"]) * float(exec_cfg["urgency"])
            + float(exec_cfg["commission_bps"])) / 1e4
@@ -406,6 +420,10 @@ def _high_fidelity_report(Wd, R, adv, exec_cfg, borrow_fee=None, book_size=1.0, 
         # dollar-denominated when portfolio_notional is set, else book-fraction.
         'gross_pnl': gross,
         'net_pnl': net,
+        'units_note': (None if exec_cfg.get('portfolio_notional') is not None else
+                       "portfolio_notional unset: positions are book fractions while ADV is "
+                       "in currency, so participation and impact are ~0; set "
+                       "portfolio_notional for a meaningful capacity/impact read"),
     }
 
 
@@ -469,46 +487,92 @@ def _fitness(sharpe, ret_ann, turnover, floor=0.125):
     return float(sharpe * np.sqrt(abs(ret_ann) / max(turnover, floor)))
 
 
+def _live_start(Wd, a=0):
+    """First PnL day >= max(a,1) on which a book is held (Wd[t-1] != 0).
+
+    Audit P2: warm-up days (signal windows filling, delay) carry no position
+    and used to enter Sharpe/returns/turnover as zero-PnL days, biasing all
+    of them (e.g. 120 of 782 days for a 120-day window). Metrics now start
+    at the first live day; later flat days (thin coverage) still count.
+    Returns None when the window never holds a book.
+    """
+    T = Wd.shape[0]
+    gross = np.abs(Wd).sum(axis=1)
+    for t in range(max(int(a), 1), T):
+        if gross[t - 1] > 1e-12:
+            return t
+    return None
+
+
 def _metrics_from_weights(Wd, R, book_size=1.0, floor=0.125, annualization=252.0,
-                          cost_bps=10.0):
+                          cost_bps=10.0, window=None):
+    """Brain-convention metrics over PnL days [a, b) (default: all), starting
+    at the first live day inside the window.
+
+    Units (audit P1-1 / P2): returns, drawdown and the cost lens are all
+    relative to the INVESTED capital (book/2, Sec 6 SOURCED); turnover stays
+    a fraction of book per day (Brain gross convention).
+    """
     pnl = _pnl_series(Wd, R)
-    x = pnl[1:]
-    sharpe = _sharpe(pnl, annualization)
-    turns = _turnover_series(Wd)
-    turnover = float(turns[1:].mean()) if len(turns) > 1 else 0.0
+    T = Wd.shape[0]
+    a, b = (0, T) if window is None else (int(window[0]), int(window[1]))
+    start = _live_start(Wd[:b], a)
     invested = book_size / 2.0  # Sec 6 SOURCED: invested == half of book
-    ret_ann = float(x.mean() * annualization / invested) if invested > 0 else 0.0
+    if start is None or start >= b:
+        x = np.zeros(0)
+        turns_w = np.zeros(0)
+        hold = Wd[max(a, 0):b]
+        row0 = max(a, 0)
+    else:
+        x = pnl[start:b]
+        turns_all = _turnover_series(Wd)  # element k = trade on day k+1
+        # trades on days [start, b): elements start-1 .. b-2 (excludes the
+        # one-off entry trade on day start-1)
+        turns_w = turns_all[start - 1:b - 1]
+        hold = Wd[start - 1:b - 1]  # positions earning PnL inside the window
+        row0 = start - 1
+    if len(x) > 1 and x.std() > 1e-12:
+        sharpe = float(x.mean() / x.std() * np.sqrt(annualization))
+    else:
+        sharpe = 0.0
+    turnover = float(turns_w.mean()) if len(turns_w) else 0.0
+    ret_ann = float(x.mean() * annualization / invested) if (len(x) and invested > 0) else 0.0
     fitness = _fitness(sharpe, ret_ann, turnover, floor)
     # Raw-vs-log, multi-period leg (2026-09-06): ret_ann linearizes
-    # (mean*252), which UNDERSTATES compounded growth for profitable alphas
-    # (measured T2fb: 14.70% linear vs 15.53% CAGR) and overstates it for
-    # volatile losers. Report geometric CAGR alongside (reporting only, never
-    # gates — Brain parity stays on the linear convention).
+    # (mean*252); geometric CAGR reported alongside (reporting only).
     rx = x / invested if invested > 0 else x * 0.0
     if len(rx) > 0 and bool((1.0 + rx > 0).all()):
         ret_geo = float(np.prod(1.0 + rx) ** (annualization / len(rx)) - 1.0)
     else:
         ret_geo = float('nan')  # a <=-100% day makes compounding undefined
     cum = np.cumsum(x)
-    dd = float((np.maximum.accumulate(cum) - cum).max() / book_size * 100.0) if len(cum) else 0.0
-    total_traded = float(turns[1:].sum() * book_size) if len(turns) > 1 else 0.0
+    if len(cum):
+        # Peak seeded at 0 so a loss from inception counts (audit P2).
+        peak = np.maximum.accumulate(np.concatenate([[0.0], cum]))[1:]
+        dd = float((peak - cum).max() / invested * 100.0) if invested > 0 else 0.0
+    else:
+        dd = 0.0
+    total_traded = float(turns_w.sum() * book_size)
     total_pnl = float(x.sum())
     margin_bps = float(total_pnl / total_traded * 1e4) if total_traded > 1e-12 else 0.0
-    # Phase 3 cost lens (reporting ONLY — never enters gates/fitness): linear
-    # slippage drag = daily turnover (book fraction) * cost_bps, annualized.
-    # Default 10 bps one-way; override via cutoffs {"cost_bps": N}.
-    cost_drag = float(turnover * annualization * (cost_bps / 1e4) * 100.0)
+    # Cost lens (reporting ONLY): daily traded notional = turnover*book, so
+    # the drag on INVESTED capital is turnover*book/invested*bps per day
+    # (audit P1-1: the old form divided by book and understated cost 2x).
+    cost_drag = (float(turnover * (book_size / invested) * annualization * (cost_bps / 1e4) * 100.0)
+                 if invested > 0 else 0.0)
     ret_net = float(ret_ann * 100.0 - cost_drag)
-    aw = np.abs(Wd)
-    mi = np.unravel_index(np.argmax(aw), aw.shape)
+    aw = np.abs(hold) if hold.size else np.zeros((1, Wd.shape[1]))
+    mi_local = np.unravel_index(np.argmax(aw), aw.shape)
+    mi = (int(mi_local[0]) + (row0 if hold.size else 0), int(mi_local[1]))
     order = np.argsort(aw.ravel())[::-1]
     top = []
     for k in order[:3]:
         tt, nn = int(k // aw.shape[1]), int(k % aw.shape[1])
         if aw[tt, nn] <= 0:
             break
-        top.append({'date_idx': tt, 'stock': nn,
+        top.append({'date_idx': tt + (row0 if hold.size else 0), 'stock': nn,
                     'weight_pct': round(float(aw[tt, nn]) / book_size * 100.0, 3)})
+    gross = np.abs(hold).sum(axis=1) if hold.size else np.zeros(1)
     return {
         'pnl': pnl,
         'sharpe': sharpe,
@@ -518,31 +582,51 @@ def _metrics_from_weights(Wd, R, book_size=1.0, floor=0.125, annualization=252.0
         'returns_geo_pct': ret_geo * 100.0,
         'drawdown_pct': dd,
         'margin_bps': margin_bps,
-        'weight_concentration_pct': float(aw[mi]) / book_size * 100.0,
-        'max_weight_pos': (int(mi[0]), int(mi[1])),
+        'weight_concentration_pct': float(aw[mi_local]) / book_size * 100.0,
+        'max_weight_pos': mi,
         'top_weights': top,
         'cost_drag_pct': cost_drag,
         'returns_net_pct': ret_net,
+        # Truncation clips without refilling (documented cap semantics), so
+        # the book can run under-invested; report how much (audit P2).
+        'gross_exposure_pct': float(gross.mean() / book_size * 100.0) if book_size else 0.0,
+        'n_days': int(len(x)),
+        'live_start_idx': int(start) if start is not None else None,
     }
+
+
+def _period_splits(T):
+    """IS / TEST / OS index windows (Sec 7 SOURCED, proportional fallback)."""
+    if T >= 3 * 252:
+        return {'IS': (0, T - 2 * 252), 'TEST': (T - 2 * 252, T - 252), 'OS': (T - 252, T)}
+    i1, i2 = int(T * 0.6), int(T * 0.8)
+    return {'IS': (0, i1), 'TEST': (i1, i2), 'OS': (i2, T)}
 
 
 def _yearly(pnl, Wd, dates, book_size=1.0, floor=0.125, annualization=252.0):
     years = dates.astype('datetime64[Y]').astype(int) + 1970
     turns = np.concatenate([[0.0], _turnover_series(Wd)])
+    start = _live_start(Wd)
+    live = np.zeros(len(pnl), dtype=bool)
+    if start is not None:
+        live[start:] = True  # audit P2: no warm-up days in yearly stats
     out = []
     nuniv = Wd.shape[1]
     for y in sorted(set(years[1:].tolist())):
-        idx = np.where(years == y)[0]
+        idx = np.where((years == y) & live)[0]
+        if len(idx) == 0:
+            continue
         x = pnl[idx]
         sd = x.std()
         sharpe = float(x.mean() / sd * np.sqrt(annualization)) if sd > 1e-12 else 0.0
-        turnover = float(turns[idx[1:]].mean()) if len(idx) > 1 else 0.0
+        tidx = idx[idx > start] if start is not None else idx
+        turnover = float(turns[tidx].mean()) if len(tidx) else 0.0
         invested = book_size / 2.0
         ret = float(x.mean() * annualization / invested) if invested > 0 else 0.0
         longs, shorts = [], []
         for t in idx:
             if np.abs(Wd[t]).sum() <= 1e-12:
-                continue  # warmup / holiday: no book, not thin coverage
+                continue  # holiday / thin day: no book, not thin coverage
             longs.append(int((Wd[t] > 0).sum()))
             shorts.append(int((Wd[t] < 0).sum()))
         out.append({
@@ -561,35 +645,116 @@ def _yearly(pnl, Wd, dates, book_size=1.0, floor=0.125, annualization=252.0):
     return out
 
 
-def _period_metrics(pnl, Wd, dates, book_size=1.0, floor=0.125, annualization=252.0):
+def _period_metrics(pnl, Wd, dates, book_size=1.0, floor=0.125, annualization=252.0,
+                    R=None):
     """IS / TEST / OS splits (Sec 7 SOURCED windows, proportional fallback).
 
     Published structure: IS ~= 7y->2y ago, most recent year OS. Short panels
-    fall back to OS=last 252 sessions, TEST=prior 252, IS=rest.
+    fall back to 60/20/20. Same metric code as the headline (warm-up aware).
     """
     T = len(dates)
-    if T >= 3 * 252:
-        splits = {'IS': (0, T - 2 * 252), 'TEST': (T - 2 * 252, T - 252),
-                  'OS': (T - 252, T)}
-    else:
-        i1, i2 = int(T * 0.6), int(T * 0.8)
-        splits = {'IS': (0, i1), 'TEST': (i1, i2), 'OS': (i2, T)}
     out = {}
-    for name, (a, b) in splits.items():
+    for name, (a, b) in _period_splits(T).items():
         if b - a < 10:
             continue
-        sub = pnl[a:b]
-        sd = sub[1:].std() if len(sub) > 2 else 0.0
-        sharpe = float(sub[1:].mean() / sd * np.sqrt(annualization)) if sd > 1e-12 else 0.0
-        turns = _turnover_series(Wd[a:b])
-        turnover = float(turns[1:].mean()) if len(turns) > 1 else 0.0
-        invested = book_size / 2.0
-        ret = float(sub[1:].mean() * annualization / invested) if (len(sub) > 1 and invested > 0) else 0.0
+        if R is not None:
+            mm = _metrics_from_weights(Wd, R, book_size, floor, annualization, window=(a, b))
+            sharpe, fit, to, ret = mm['sharpe'], mm['fitness'], mm['turnover_pct'] / 100.0, mm['returns_pct'] / 100.0
+        else:  # legacy call without returns: PnL-only path
+            sub = pnl[max(a, 1):b]
+            sd = sub.std() if len(sub) > 1 else 0.0
+            sharpe = float(sub.mean() / sd * np.sqrt(annualization)) if sd > 1e-12 else 0.0
+            turns = _turnover_series(Wd[a:b])
+            to = float(turns.mean()) if len(turns) else 0.0
+            ret = float(sub.mean() * annualization / (book_size / 2.0)) if len(sub) else 0.0
+            fit = _fitness(sharpe, ret, to, floor)
         out[name] = {'sharpe': round(sharpe, 3),
-                     'fitness': round(_fitness(sharpe, ret, turnover, floor), 3),
-                     'turnover_pct': round(turnover * 100.0, 2),
+                     'fitness': round(fit, 3),
+                     'turnover_pct': round(to * 100.0, 2),
                      'returns_pct': round(ret * 100.0, 2),
                      'n_days': int(b - a)}
+    return out
+
+
+def _brain_checks(sig, W, Wd, R, panel, cs_mask, st, gwin, mg, book, floor, ann, cutoffs):
+    """BRAIN-style submission-check DIAGNOSTICS on the gate window.
+
+    LOW_2Y_SHARPE        Sharpe of the last 2 years (504 days) of the window.
+    IS_LADDER_SHARPE     Sharpe of the trailing 1y, 2y, ... rungs ending at
+                         the window end; every rung must clear the cutoff.
+    LOW_RETURNS          annualized returns on invested capital.
+    LOW_ROBUST_UNIVERSE_SHARPE / _RETURNS
+                         the same signal re-weighted on a point-in-time
+                         "robust" universe (most liquid third of the names
+                         tradable that day), market-neutral, same delay.
+    Report-only: never part of `passed` (gate invariance). Limits come from
+    the user's BRAIN runs (config.CUTOFFS brain_*, BRAIN_REGION_LIMITS).
+    """
+    a, b = gwin
+    out = {}
+
+    def _m(Wx, win):
+        return _metrics_from_weights(Wx, R, book_size=book, floor=floor, annualization=ann, window=win)
+
+    from config import brain_limit
+    region = getattr(st, 'region', None)
+    cs_ = brain_limit("sharpe", region, cutoffs)
+    out['LOW_SHARPE'] = {'value': round(mg['sharpe'], 4), 'cutoff': cs_,
+                         'pass': bool(mg['sharpe'] >= cs_),
+                         'note': 'BRAIN account Sharpe limit; Lucid gate stays at sharpe_min'}
+    cut2 = brain_limit("2y", region, cutoffs)
+    m2 = _m(Wd, (max(a, b - 2 * 252), b))
+    out['LOW_2Y_SHARPE'] = {'value': round(m2['sharpe'], 4), 'cutoff': cut2,
+                            'n_days': m2['n_days'], 'pass': bool(m2['sharpe'] >= cut2)}
+    cutl = brain_limit("ladder", region, cutoffs)
+    rungs = []
+    k = 1
+    while b - k * 252 >= a and k <= 10:
+        mk = _m(Wd, (b - k * 252, b))
+        rungs.append({'years': k, 'sharpe': round(mk['sharpe'], 4), 'pass': bool(mk['sharpe'] >= cutl)})
+        k += 1
+    if not rungs:  # window shorter than one year: one rung over the window
+        mk = _m(Wd, (a, b))
+        rungs.append({'years': round((b - a) / 252.0, 2), 'sharpe': round(mk['sharpe'], 4),
+                      'pass': bool(mk['sharpe'] >= cutl)})
+    worst = min(rungs, key=lambda r: r['sharpe'])
+    out['IS_LADDER_SHARPE'] = {'value': worst['sharpe'], 'cutoff': cutl, 'rungs': rungs,
+                               'pass': all(r['pass'] for r in rungs)}
+    cutr = get_cutoff("brain_returns_min_pct", cutoffs)
+    out['LOW_RETURNS'] = {'value': round(mg['returns_pct'], 4), 'cutoff': cutr,
+                          'pass': None if cutr is None else bool(mg['returns_pct'] >= cutr)}
+    # robust universe: most liquid fraction of each day's tradable names
+    frac = get_cutoff("brain_robust_universe_frac", cutoffs) or (1.0 / 3.0)
+    adv = panel.fields.get('adv20')
+    liq = adv if adv is not None else np.abs(panel.fields['close'] * panel.fields.get('volume', 1.0))
+    liq_prev = np.vstack([np.full((1, liq.shape[1]), np.nan), liq[:-1]])  # known at t
+    rob = np.zeros_like(cs_mask)
+    for t in range(cs_mask.shape[0]):
+        ok = cs_mask[t] & np.isfinite(liq_prev[t])
+        n_ok = int(ok.sum())
+        if n_ok == 0:
+            continue
+        keep = max(1, int(round(n_ok * frac)))
+        idx = np.flatnonzero(ok)
+        top = idx[np.argsort(-liq_prev[t, idx], kind='stable')[:keep]]
+        rob[t, top] = True
+    sig_r = np.where(rob, sig, np.nan)
+    sig_r = _apply_neutralization(sig_r, panel, "MARKET")
+    Wr = _weights_from_signal(sig_r, book_size=book, truncation=st.truncation,
+                              nan_handling=st.nanHandling)
+    mr = _m(_apply_delay(Wr, st.delay), gwin)
+    ratio = brain_limit("robust_ratio", region, cutoffs)
+    rs_cut = ratio * mg['sharpe']
+    out['LOW_ROBUST_UNIVERSE_SHARPE'] = {'value': round(mr['sharpe'], 4), 'cutoff': round(rs_cut, 4),
+                                         'rule': f'{ratio:g} x alpha Sharpe (BRAIN WITH_RATIO)',
+                                         'pass': bool(mr['sharpe'] >= rs_cut)}
+    rr_cut = ratio * mg['returns_pct']
+    out['LOW_ROBUST_UNIVERSE_RETURNS'] = {'value': round(mr['returns_pct'], 4), 'cutoff': round(rr_cut, 4),
+                                          'rule': f'{ratio:g} x alpha returns',
+                                          'pass': bool(mr['returns_pct'] >= rr_cut)}
+    out['_note'] = ("diagnostic only: never part of `passed`; limits from the user's BRAIN "
+                    "log (account/tier specific, config.CUTOFFS brain_* + "
+                    "BRAIN_REGION_LIMITS); robust universe here is a liquidity proxy")
     return out
 
 
@@ -617,15 +782,47 @@ def _rolling_self_corr(pnl, rpnl, window_years=2, annualization=252.0):
     n = min(len(pnl), len(rpnl))
     if n < 10:
         return 0.0, n
-    a, b = pnl[-n:], rpnl[-n:]
-    if n > w:
+    a, b = np.asarray(pnl[-n:], dtype=np.float64), np.asarray(rpnl[-n:], dtype=np.float64)
+    # Audit P2: drop the joint warm-up (leading days where either series has
+    # not started trading); shared zeros there inflate |corr|.
+    nz_a = np.flatnonzero(a[1:] != 0.0)
+    nz_b = np.flatnonzero(b[1:] != 0.0)
+    if len(nz_a) and len(nz_b):
+        s0 = 1 + max(int(nz_a[0]), int(nz_b[0]))
+        a, b = a[s0 - 1:], b[s0 - 1:]
+    if len(a) < 10:
+        return 0.0, len(a)
+    if len(a) > w:
         a, b = a[-w:], b[-w:]
     return _safe_corr(a[1:], b[1:]), len(a)
 
 
+def _log_trial(rep, expr_str, st, sharpe, fitness, passed):
+    """Append this trial to the lineage registry (backs N_trials / DSR).
+
+    Stores the expression's SHA-256, never its text (public artifacts are
+    hash-only). A failed write is recorded on the report instead of being
+    swallowed, because promotion silently depends on this log.
+    """
+    import hashlib
+    import selection as _sel
+    if not _sel.AUTO_LOG:
+        return
+    try:
+        ok = _sel.TrialRegistry().log(
+            "sha256:" + hashlib.sha256(str(expr_str).encode("utf-8")).hexdigest(),
+            rep['dataset_id'], st.to_dict(), sharpe, fitness, passed)
+    except Exception as exc:
+        ok = False
+        rep['trial_log_error'] = f"{type(exc).__name__}: {exc}"
+    rep['trial_logged'] = bool(ok)
+    if not ok and 'trial_log_error' not in rep:
+        rep['trial_log_error'] = "trial registry write failed (see log)"
+
+
 # ---------------------------------------------------------------- entry point
 def simulate(expr_str, panel, refs=(), own_refs=(), settings=None, cutoffs=None,
-             mode="fast_gate", exec_settings=None):
+             mode="fast_gate", exec_settings=None, gate_period="IS"):
     """Brain-shaped contract: simulate(expression, settings) -> results (Sec 9).
 
     `panel` carries market data; `settings` is a SimulationSettings/dict.
@@ -635,6 +832,11 @@ def simulate(expr_str, panel, refs=(), own_refs=(), settings=None, cutoffs=None,
     "high_fidelity" additionally computes fills + AC impact + spread costs as
     a DIAGNOSTIC-ONLY lens (rep['high_fidelity']) that never enters gates.
     `exec_settings` is an ExecutionSettings/dict for High-Fidelity mode.
+    `gate_period` (audit P0-3): "IS" (default) evaluates every gate on the
+    in-sample window only, so the TEST/OS years stay untouched by gating and
+    by any optimizer that iterates on `passed`; "FULL" restores the legacy
+    full-sample gate. Headline `metrics` stay full-sample for reporting;
+    `gate_metrics` holds the numbers the criteria used.
     """
     st = _coerce_settings(settings)
     from data_gen import validate_panel_provenance
@@ -650,21 +852,23 @@ def simulate(expr_str, panel, refs=(), own_refs=(), settings=None, cutoffs=None,
         supplied = (exec_settings.to_dict() if hasattr(exec_settings, 'to_dict')
                     else dict(exec_settings))
         exec_cfg.update(ExecutionSettings(**supplied).to_dict())
+    if str(gate_period).upper() not in ("IS", "FULL"):
+        raise ValueError(f"gate_period must be IS|FULL, got {gate_period!r}")
     verify = str(st.unitHandling).upper() == "VERIFY"
+    # stage 3 (computed BEFORE evaluation, audit P1-4): point-in-time
+    # universe + pasteurization define each day's cross-section.
+    umask = _universe_mask(panel, st.universe)
+    cs_mask = umask.copy()
+    if str(st.pasteurization).upper() == "ON":
+        cs_mask &= _eligibility_mask(panel)
     try:
-        sig = _signal_from_expr(expr_str, panel, verify=verify)
+        sig = _signal_from_expr(expr_str, panel, verify=verify, cs_mask=cs_mask)
     except WQError as e:
         rep.update(error=str(e), passed=False)
         # Errored trials still count toward N_trials (excluding them would
         # understate N and inflate DSR — the documented abuse mode).
         if rep['dataset_id']:
-            try:
-                import selection as _sel
-                if _sel.AUTO_LOG:
-                    rep['trial_logged'] = bool(_sel.TrialRegistry().log(
-                        expr_str[:120], rep['dataset_id'], st.to_dict(), 0.0, 0.0, False))
-            except Exception:
-                pass
+            _log_trial(rep, expr_str, st, 0.0, 0.0, False)
         return rep
 
     R = panel.fields['returns']
@@ -672,22 +876,29 @@ def simulate(expr_str, panel, refs=(), own_refs=(), settings=None, cutoffs=None,
     floor = float(get_cutoff("fitness_turnover_floor", cutoffs))
     ann = float(get_cutoff("annualization", cutoffs))
 
-    # stage 3: universe + pasteurization
-    umask = _universe_mask(panel, st.universe)
-    sig[~umask] = np.nan  # umask is (T, N) point-in-time (item 13)
-    if str(st.pasteurization).upper() == "ON":
-        sig[~_eligibility_mask(panel)] = np.nan
+    # stage 3: universe + pasteurization (umask is (T, N) point-in-time)
+    sig[~cs_mask] = np.nan
 
-    # stages 4-5
+    # stages 4-5. Decay mixes days with different coverage, which breaks
+    # group neutrality; re-neutralize the decayed signal (idempotent when
+    # coverage is stable) so the traded book is neutral (audit P2).
     sig = _apply_neutralization(sig, panel, st.neutralization)
     sig = _apply_decay(sig, st.decay)
+    if st.decay and st.decay > 1:
+        sig = _apply_neutralization(sig, panel, st.neutralization)
 
     # stages 6-9
     W = _weights_from_signal(sig, book_size=book, truncation=st.truncation,
                              nan_handling=st.nanHandling)
     Wd = _apply_delay(W, st.delay)
+    cost_bps = float(get_cutoff("cost_bps", cutoffs))
     m = _metrics_from_weights(Wd, R, book_size=book, floor=floor, annualization=ann,
-                              cost_bps=float(get_cutoff("cost_bps", cutoffs)))
+                              cost_bps=cost_bps)
+    T_all = Wd.shape[0]
+    gwin = _period_splits(T_all)['IS'] if str(gate_period).upper() == "IS" else (0, T_all)
+    mg = (m if gwin == (0, T_all) else
+          _metrics_from_weights(Wd, R, book_size=book, floor=floor, annualization=ann,
+                                cost_bps=cost_bps, window=gwin))
 
     # sub-universe check (S1 method, audit 2026-09-06 item 1): pasteurize the
     # full-pipeline signal down to sub-universe names, MARKET-neutralize,
@@ -703,10 +914,18 @@ def simulate(expr_str, panel, refs=(), own_refs=(), settings=None, cutoffs=None,
     Wsub = _weights_from_signal(sig_sub, book_size=book,
                                 truncation=st.truncation, nan_handling=st.nanHandling)
     Wsub_d = _apply_delay(Wsub, st.delay)
-    subsh = _sharpe(_pnl_series(Wsub_d, R), ann)
-    sub_cut = subuniverse_cutoff(int(subcols.sum()),
-                                 alpha_size=UNIVERSES.get(str(st.universe).upper(), {}).get("size", sig.shape[1]),
-                                 alpha_sharpe=m['sharpe'], overrides=cutoffs)
+    subsh = _metrics_from_weights(Wsub_d, R, book_size=book, floor=floor,
+                                  annualization=ann, window=gwin)['sharpe']
+    # Audit P1-2: sizes are the ACTUAL traded breadth (mean daily names with
+    # a position in the gate window), not the nominal tier size (3000 for
+    # TOP3000 on a 300-name panel made the cutoff ~3x too lenient).
+    _a0, _b0 = gwin
+    _live = np.abs(W[_a0:_b0]).sum(axis=1) > 1e-12
+    _alpha_n = float((W[_a0:_b0][_live] != 0).sum(axis=1).mean()) if _live.any() else float(sig.shape[1])
+    _live_s = np.abs(Wsub[_a0:_b0]).sum(axis=1) > 1e-12
+    _sub_n = float((Wsub[_a0:_b0][_live_s] != 0).sum(axis=1).mean()) if _live_s.any() else float(subcols.sum())
+    sub_cut = subuniverse_cutoff(_sub_n, alpha_size=max(_alpha_n, 1.0),
+                                 alpha_sharpe=mg['sharpe'], overrides=cutoffs)
 
     # self-correlation (audit 2026-09-06 item 8): gate on rolling 4Y window on
     # daily changes vs reference pool (S1 official-doc scrape + DeepWiki +
@@ -716,9 +935,12 @@ def simulate(expr_str, panel, refs=(), own_refs=(), settings=None, cutoffs=None,
     allrefs += [(f"{r.get('team', 'own')}:{r['name']}", r['pnl'], r['sharpe']) for r in own_refs]
     maxcorr4, best4, best4_n = 0.0, None, 0
     maxcorr2, best2, best2_n = 0.0, None, 0
+    _gb = gwin[1]
+    _cand = m['pnl'][:_gb]
+    _trim = lambda r: np.asarray(r)[:_gb] if len(r) == len(m['pnl']) else np.asarray(r)
     for name, rpnl, rsh in allrefs:
-        c4, n4 = _rolling_self_corr(m['pnl'], np.asarray(rpnl), 4.0, ann)
-        c2, n2 = _rolling_self_corr(m['pnl'], np.asarray(rpnl), 2.0, ann)
+        c4, n4 = _rolling_self_corr(_cand, _trim(rpnl), 4.0, ann)
+        c2, n2 = _rolling_self_corr(_cand, _trim(rpnl), 2.0, ann)
         if abs(c4) > maxcorr4:
             maxcorr4, best4, best4_n = abs(c4), (name, rsh, c4), n4
         if abs(c2) > maxcorr2:
@@ -731,22 +953,22 @@ def simulate(expr_str, panel, refs=(), own_refs=(), settings=None, cutoffs=None,
     if best4 is not None and maxcorr4 >= corr_max:
         blockers = []
         for name, rpnl, rsh in allrefs:
-            c4, n4 = _rolling_self_corr(m['pnl'], np.asarray(rpnl), 4.0, ann)
+            c4, n4 = _rolling_self_corr(_cand, _trim(rpnl), 4.0, ann)
             if abs(c4) >= corr_max:
-                ratio = (m['sharpe'] / rsh) if rsh else 0.0
-                ok = bool(m['sharpe'] >= improve * rsh)
+                ratio = (mg['sharpe'] / rsh) if rsh else 0.0
+                ok = bool(mg['sharpe'] >= improve * rsh)
                 blockers.append({'ref': name, 'ref_sharpe': round(float(rsh), 4),
                                  'corr': round(float(c4), 4), 'ratio': round(float(ratio), 4),
                                  'pass': ok, 'window_days': int(n4)})
                 corr_pass = corr_pass and ok
         corr_detail = {'required_ratio': improve, 'window': '4Y',
-                       'candidate_sharpe': round(float(m['sharpe']), 4),
+                       'candidate_sharpe': round(float(mg['sharpe']), 4),
                        'blockers': blockers}
 
-    mi = m['max_weight_pos']
-    maxw = m['weight_concentration_pct']
+    mi = mg['max_weight_pos']
+    maxw = mg['weight_concentration_pct']
     maxw_date = str(panel.dates[mi[0]])
-    t = m['turnover_pct'] / 100.0
+    t = mg['turnover_pct'] / 100.0
     sharpe_min = float(get_cutoff("sharpe_min", cutoffs))
     fitness_min = float(get_cutoff("fitness_min", cutoffs))
     to_min = float(get_cutoff("turnover_min", cutoffs))
@@ -754,13 +976,19 @@ def simulate(expr_str, panel, refs=(), own_refs=(), settings=None, cutoffs=None,
     conc_max = float(get_cutoff("weight_conc_max", cutoffs))
 
     criteria = {
-        'sharpe': {'value': round(m['sharpe'], 4), 'requirement': f"> {sharpe_min}", 'pass': bool(m['sharpe'] > sharpe_min)},
-        'fitness': {'value': round(m['fitness'], 4), 'requirement': f"> {fitness_min}", 'pass': bool(m['fitness'] > fitness_min)},
-        'turnover': {'value': round(m['turnover_pct'], 2), 'requirement': f"{to_min * 100:.0f}%-{to_max * 100:.0f}%", 'pass': bool(to_min <= t <= to_max)},
+        'sharpe': {'value': round(mg['sharpe'], 4), 'requirement': f"> {sharpe_min}", 'pass': bool(mg['sharpe'] > sharpe_min)},
+        'fitness': {'value': round(mg['fitness'], 4), 'requirement': f"> {fitness_min}", 'pass': bool(mg['fitness'] > fitness_min)},
+        'turnover': {'value': round(mg['turnover_pct'], 2), 'requirement': f"{to_min * 100:.0f}%-{to_max * 100:.0f}%", 'pass': bool(to_min <= t <= to_max)},
         'weight_concentration': {'value': round(maxw, 2), 'requirement': f"<= {conc_max * 100:.0f}%", 'pass': bool(maxw / 100.0 <= conc_max)},
         'subuniverse_sharpe': {'value': round(subsh, 4), 'requirement': f"> {round(sub_cut, 4)} (0.75*sqrt(sub/alpha)*alpha_Sharpe)", 'pass': bool(subsh > sub_cut)},
-        'self_correlation': {'value': round(maxcorr4, 4), 'requirement': f"< {corr_max} (4Y) or Sharpe >= {improve:.2f}x EVERY correlated ref", 'pass': bool(corr_pass)},
+        'self_correlation': {'value': round(maxcorr4, 4), 'requirement': f"< {corr_max} (4Y) or Sharpe >= {improve:.2f}x EVERY correlated ref", 'pass': bool(corr_pass),
+                             'evaluated': bool(allrefs)},
     }
+    # Without any reference PnL the self-correlation gate cannot be computed;
+    # say so explicitly instead of reporting a silent pass.
+    rep['unevaluated_gates'] = [] if allrefs else ['self_correlation']
+    if not allrefs:
+        criteria['self_correlation']['requirement'] = "NOT EVALUATED (no reference pool supplied)"
     if best4 is not None:
         rep['top_corr_ref'] = best4[0]
         rep['top_corr_ref_sharpe'] = round(float(best4[1]), 4)
@@ -775,36 +1003,51 @@ def simulate(expr_str, panel, refs=(), own_refs=(), settings=None, cutoffs=None,
         rep['self_corr_detail'] = corr_detail
 
     top_w = []
-    for tw in m['top_weights']:
+    for tw in mg['top_weights']:
         top_w.append({'date': str(panel.dates[tw['date_idx']]), 'stock': tw['stock'],
                       'weight_pct': tw['weight_pct']})
 
     rep.update({
-        'metrics': {k: round(v, 4) for k, v in m.items()
-                    if k not in ('pnl', 'max_weight_pos', 'top_weights')},
+        # Decision metrics = the gate window (IS by default, like Brain's
+        # headline IS stats). Optimizers, agents and GP read `metrics`, so
+        # TEST/OS stay out of every selection loop (audit P0-3).
+        # Full-sample numbers remain available as `metrics_full`.
+        'metrics': {k: round(v, 4) for k, v in mg.items()
+                    if isinstance(v, float)},
+        'metrics_full': {k: round(v, 4) for k, v in m.items()
+                         if isinstance(v, float)},
+        'yearly_gate': _yearly(m['pnl'][:gwin[1]], Wd[:gwin[1]], panel.dates[:gwin[1]],
+                               book, floor, ann),
         'criteria': criteria,
         'yearly': _yearly(m['pnl'], Wd, panel.dates, book, floor, ann),
-        'periods': _period_metrics(m['pnl'], Wd, panel.dates, book, floor, ann),
+        'periods': _period_metrics(m['pnl'], Wd, panel.dates, book, floor, ann, R=R),
+        'gate_window': {'period': str(gate_period).upper(),
+                        'start': str(panel.dates[gwin[0]]),
+                        'end': str(panel.dates[gwin[1] - 1]),
+                        'n_days': int(gwin[1] - gwin[0])},
+        'gate_metrics': {k: round(v, 4) for k, v in mg.items()
+                         if isinstance(v, float)},
         'subuniverse_cutoff': round(sub_cut, 4),
         'max_weight_date': maxw_date,
         'max_weight_stock': mi[1],
         'max_weight_dates': top_w,
         'passed': bool(all(c['pass'] for c in criteria.values())),
         'pnl': m['pnl'],
-        '_report': _reporting_series(panel, Wd, m['pnl'], book,
-                                     float(get_cutoff("cost_bps", cutoffs))),
+        '_report': _reporting_series(panel, Wd, m['pnl'], book, cost_bps),
     })
+    try:
+        rep['brain_checks'] = _brain_checks(sig, W, Wd, R, panel, cs_mask, st, gwin, mg,
+                                            book, floor, ann, cutoffs)
+    except Exception as e:  # diagnostics must never break a simulation
+        rep['brain_checks'] = {'_error': f"{type(e).__name__}: {e}"}
+    caveats = getattr(panel, 'data_caveats', None)
+    if caveats:
+        rep['data_caveats'] = list(caveats)
     # Core Operational Invariant 2 — STRICT LINEAGE: log this completed trial
     # (error trials were already logged above; log here exactly once).
     dsid = rep['dataset_id']
     if dsid and not rep['trial_logged']:
-        try:
-            import selection as _sel
-            if _sel.AUTO_LOG:
-                rep['trial_logged'] = bool(_sel.TrialRegistry().log(
-                    expr_str[:120], dsid, st.to_dict(), m['sharpe'], m['fitness'], rep['passed']))
-        except Exception:
-            pass
+        _log_trial(rep, expr_str, st, mg['sharpe'], mg['fitness'], rep['passed'])
     # Phase 2 dual-mode: High-Fidelity lens shares the Fast-Gate front-end
     # (same Wd order intent) and adds fills + impact + spread diagnostics.
     # Diagnostic-only: criteria/gates above are untouched in both modes.
@@ -825,8 +1068,8 @@ def simulate(expr_str, panel, refs=(), own_refs=(), settings=None, cutoffs=None,
         rr['cond_hist_es_latest'] = float(_cond['hist_es'][_ok][-1]) if _ok.any() else float('nan')
         rr['exceedance'] = _risk.exceedance_backtest(m['pnl'], _cond['hist_var'])
         rep['risk'] = rr
-    except Exception:
-        pass
+    except Exception as exc:  # diagnostic-only lens: never fails the run
+        rep['risk_error'] = f"{type(exc).__name__}: {exc}"
     return rep
 
 
@@ -836,7 +1079,40 @@ def failed_criteria(rep):
     return [k for k, v in rep['criteria'].items() if not v['pass']]
 
 
-def build_reference_pool(panel, named_exprs, settings=None):
+# Default reference pool for the self-correlation gate. Shared by run.py, the
+# CLI, the SDK and the Studio so every entry point evaluates the same gate.
+DEFAULT_REF_EXPRS = [
+    ("ref_mom60", "ts_mean(returns, 60)"),
+    ("ref_rev5", "-ts_zscore(returns, 5)"),
+    ("ref_quality", "rank(ts_backfill(ebitda, 63) / ts_backfill(assets, 63))"),
+    ("ref_volume_spike", "rank(volume / ts_mean(volume, 20))"),
+    ("ref_mom120", "ts_zscore(close, 120)"),
+    ("ref_lowvol", "-rank(ts_std_dev(returns, 20))"),
+    ("ref_asset_turnover", "rank(ts_backfill(sales, 63) / ts_backfill(assets, 63))"),
+    ("ref_highvol", "rank(ts_std_dev(returns, 20))"),
+]
+
+
+def build_reference_pool(panel, named_exprs=None, settings=None, log_trials=True):
+    """Simulate the reference alphas once and return their PnL pool.
+
+    log_trials=True keeps the historical behaviour (run.py / competition).
+    User-facing entry points pass False so that loading the fixed reference
+    pool for every single run does not add 8 trials to N_trials each time.
+    """
+    if named_exprs is None:
+        named_exprs = DEFAULT_REF_EXPRS
+    if log_trials:
+        return _build_reference_pool(panel, named_exprs, settings)
+    import selection as _sel
+    prev, _sel.AUTO_LOG = _sel.AUTO_LOG, False
+    try:
+        return _build_reference_pool(panel, named_exprs, settings)
+    finally:
+        _sel.AUTO_LOG = prev
+
+
+def _build_reference_pool(panel, named_exprs, settings=None):
     pool = []
     for name, expr in named_exprs:
         try:

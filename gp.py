@@ -180,8 +180,10 @@ def evaluate(expr, panel, refs, own_refs=(), settings=None):
     score = _score(rep, expr)
     from calibration import expected_real_adjustment, family_of_expression
     expect_real = expected_real_adjustment(family_of_expression(expr))
+    # Audit P0-2: GP searches span slices/panels; count the whole scope.
     elig, promo = promotion_eligible(rep, TrialRegistry(), DSR_PROMOTE,
-                                     _selection.SCOPE, expect_real=expect_real)
+                                     _selection.SCOPE, expect_real=expect_real,
+                                     multiplicity="scope")
     tail_gap = rep.get("risk", {}).get("es_gap_t_vs_normal_99", float("inf"))
     if tail_gap != tail_gap:  # NaN (degenerate lens) sorts as +inf: never wins ties
         tail_gap = float("inf")

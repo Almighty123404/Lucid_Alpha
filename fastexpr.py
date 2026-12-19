@@ -290,7 +290,8 @@ def _eval_with_scope(node, env, scope):
     if not scope:
         return eval_node(node, env)
     scoped = Env(env.panel, verify_units=getattr(env, 'verify_units', True),
-                 locals={**getattr(env, 'locals', {}), **scope})
+                 locals={**getattr(env, 'locals', {}), **scope},
+                 cs_mask=getattr(env, 'cs_mask', None))
     return eval_node(node, scoped)
 
 
@@ -485,8 +486,11 @@ class VectorVal:
 
 
 class Env:
-    def __init__(self, panel, verify_units=True, locals=None):
+    def __init__(self, panel, verify_units=True, locals=None, cs_mask=None):
         self.panel = panel
+        # Optional (T,N) bool: point-in-time tradable universe. Cross-sectional
+        # operators only see names inside it (audit P1-4); None = all names.
+        self.cs_mask = cs_mask
         # Sec 2.6 unitHandling: VERIFY=True raises structured unit errors;
         # OFF=False coerces leniently instead of raising.
         self.verify_units = verify_units
@@ -611,6 +615,35 @@ def _shift(x, k):
     return out
 
 
+def _cs(x, env):
+    """Restrict a matrix to the cross-sectional universe (audit P1-4)."""
+    mask = getattr(env, 'cs_mask', None) if env is not None else None
+    if mask is None or not isinstance(x, np.ndarray) or x.ndim != 2 or mask.shape != x.shape:
+        return x
+    return np.where(mask, x, np.nan)
+
+
+def _avg_rank0(v):
+    """0-based ranks with ties sharing their AVERAGE rank (audit P1-8).
+
+    A stable argsort gave tied values distinct ranks ordered by column index,
+    which leaks whatever the column order encodes (on the real panel: market
+    cap order) into any discrete signal.
+    """
+    k = len(v)
+    order = np.argsort(v, kind='stable')
+    sv = v[order]
+    ranks = np.empty(k)
+    i = 0
+    while i < k:
+        j = i
+        while j + 1 < k and sv[j + 1] == sv[i]:
+            j += 1
+        ranks[order[i:j + 1]] = 0.5 * (i + j)
+        i = j + 1
+    return ranks
+
+
 def _cs_rank(x):
     out = np.full(x.shape, np.nan)
     for t in range(x.shape[0]):
@@ -619,11 +652,22 @@ def _cs_rank(x):
         k = int(m.sum())
         if k < 2:
             continue
-        v = row[m]
-        order = np.argsort(v, kind='stable')
-        ranks = np.empty(k)
-        ranks[order] = np.arange(k)
-        out[t, m] = ranks / (k - 1)
+        out[t, m] = _avg_rank0(row[m]) / (k - 1)
+    return out
+
+
+def _cs_quantile_p(x):
+    """Plotting-position probabilities (r + 0.5)/k in (0, 1) per row, with
+    average ranks for ties. Audit P1-7: clipping rank in [0,1] at 1e-9 sent
+    the extreme names to +/-6 sigma under the Gaussian driver."""
+    out = np.full(x.shape, np.nan)
+    for t in range(x.shape[0]):
+        row = x[t]
+        m = np.isfinite(row)
+        k = int(m.sum())
+        if k < 2:
+            continue
+        out[t, m] = (_avg_rank0(row[m]) + 0.5) / k
     return out
 
 
@@ -635,7 +679,10 @@ _PPF_D = np.array([0.007784695709041462, 0.3224671290700398, 2.445134137142996, 
 
 def _norm_ppf(p):
     p = np.clip(p, 1e-9, 1 - 1e-9)
-    out = np.empty_like(p)
+    # NaN in -> NaN out. np.empty_like left NaN cells as UNINITIALIZED memory
+    # (none of the three branches matches NaN), so quantile()/ts_quantile()
+    # returned garbage like 2e4 on missing data (found during audit fixes).
+    out = np.full_like(p, np.nan, dtype=np.float64)
     pl = 0.02425
     central = (p >= pl) & (p <= 1 - pl)
     q = p[central] - 0.5
@@ -684,6 +731,12 @@ def _roll_mean(x, w):
 
 def _roll_std(x, w):
     T, N = x.shape
+    # Variance is shift-invariant: centre each column on its own mean first
+    # so the cumulative-sum form does not cancel catastrophically on
+    # large-level fields (audit P2). Exact in real arithmetic, no look-ahead.
+    with np.errstate(invalid='ignore'):
+        c0 = np.nanmean(np.where(np.isfinite(x), x, np.nan), axis=0)
+    x = x - np.where(np.isfinite(c0), c0, 0.0)[None, :]
     xm = np.where(np.isfinite(x), x, 0.0)
     x2 = xm * xm
     vm = np.isfinite(x).astype(np.float64)
@@ -819,13 +872,13 @@ def _eval_call(node, env):
 
     if name == 'rank':
         _arity(name, ev, 1)
-        return _cs_rank(_need_matrix(ev[0], name, env))
+        return _cs_rank(_cs(_need_matrix(ev[0], name, env), env))
 
     if name == 'quantile':
         # quantile(x, driver=1): 0=uniform (plain rank), 1=gaussian (default),
         # 2=cauchy (tan(pi*(p-0.5))). Always dimensionless Unit[] (Sec 4.4).
         _arity(name, ev, 1, 2)
-        r = np.clip(_cs_rank(_need_matrix(ev[0], name, env)), 1e-9, 1 - 1e-9)
+        r = _cs_quantile_p(_cs(_need_matrix(ev[0], name, env), env))
         driver = int(float(ev[1])) if len(ev) >= 2 else 1
         if driver == 0:
             return r
@@ -837,7 +890,7 @@ def _eval_call(node, env):
 
     if name == 'group_neutralize':
         _arity(name, ev, 2)
-        x = _need_matrix(ev[0], name, env)
+        x = _cs(_need_matrix(ev[0], name, env), env)
         g = _need_group(ev[1], name, env)
         if g is None:
             return np.full_like(x, np.nan, dtype=np.float64)
@@ -900,7 +953,7 @@ def _eval_call(node, env):
         # Sec 2.5: project alpha orthogonal to a risk-factor vector, per day
         # (vector_neut) or per group-day (group_vector_neut) — not group-demean.
         _arity(name, ev, 2, 3)
-        x = _need_matrix(ev[0], name, env)
+        x = _cs(_need_matrix(ev[0], name, env), env)
         f = _need_matrix(ev[1], name, env)
         if name == 'vector_neut':
             out = np.full_like(x, np.nan)
@@ -951,7 +1004,24 @@ def _eval_call(node, env):
                     sl[mask] = xv - beta * fv
                     out[t, cols] = sl
             return out
-        return _group_apply(x, garr, lambda row, mask: row, None)
+        # Dynamic (T,N) group ids, e.g. bucket(): project per group-day.
+        # Audit P1-9: this path used to return x unchanged (_gvneut unused).
+        garr = np.asarray(garr, dtype=np.float64)
+        for t in range(x.shape[0]):
+            grow = garr[t]
+            for val in np.unique(grow[np.isfinite(grow)]):
+                cols = grow == val
+                xv = x[t, cols]
+                fv = f[t, cols]
+                ok = np.isfinite(xv) & np.isfinite(fv)
+                if not ok.any():
+                    continue
+                ff = float((fv[ok] ** 2).sum())
+                beta = float((xv[ok] * fv[ok]).sum() / ff) if ff > 1e-12 else 0.0
+                sl = np.full(xv.shape, np.nan)
+                sl[ok] = xv[ok] - beta * fv[ok]
+                out[t, cols] = sl
+        return out
 
     if name in ('abs', 'log', 'sign', 'sqrt'):
         _arity(name, ev, 1)
@@ -1037,15 +1107,21 @@ def _eval_call(node, env):
         x = _need_matrix(ev[0], name, env)
         valid = np.isfinite(x)
         less = np.zeros_like(x)
+        eq = np.zeros_like(x)
         cnt = np.zeros_like(x)
         for i in range(w):
             sh = _shift(x, i)
             shv = np.isfinite(sh)
             both = valid & shv
             less += (both & (sh < x)).astype(np.float64)
+            if i > 0:
+                eq += (both & (sh == x)).astype(np.float64)
             cnt += both.astype(np.float64)
+        # Audit P2: rank of today within its window on [0, 1] (was
+        # less/cnt, max (w-1)/w); ties count half. One valid obs -> 0.5.
         ok = (np.arange(x.shape[0]) >= w - 1)[:, None] & (cnt > 0)
-        return np.where(ok, less / np.maximum(cnt, 1e-12), np.nan)
+        r = np.where(cnt > 1, (less + 0.5 * eq) / np.maximum(cnt - 1, 1e-12), 0.5)
+        return np.where(ok, r, np.nan)
 
     if name == 'ts_covariance':
         _arity(name, ev, 3)
@@ -1053,8 +1129,11 @@ def _eval_call(node, env):
         x = _need_matrix(ev[0], name, env)
         y = _need_matrix(ev[1], name, env)
         valid = (np.isfinite(x) & np.isfinite(y)).astype(np.float64)
-        xv = np.where(valid > 0, x, 0.0)
-        yv = np.where(valid > 0, y, 0.0)
+        with np.errstate(invalid='ignore'):  # shift-invariant centring (audit P2)
+            cx0 = np.nanmean(np.where(valid > 0, x, np.nan), axis=0)
+            cy0 = np.nanmean(np.where(valid > 0, y, np.nan), axis=0)
+        xv = np.where(valid > 0, x - np.where(np.isfinite(cx0), cx0, 0.0)[None, :], 0.0)
+        yv = np.where(valid > 0, y - np.where(np.isfinite(cy0), cy0, 0.0)[None, :], 0.0)
         xy = xv * yv
         T, N = x.shape
         cs = lambda a: np.vstack([np.zeros((1, N)), np.cumsum(a, 0)])
@@ -1161,7 +1240,7 @@ def _eval_call(node, env):
     # ---- Batch 1: cross-sectional ----
     if name == 'zscore':
         _arity(name, ev, 1)
-        x = _need_matrix(ev[0], name, env)
+        x = _cs(_need_matrix(ev[0], name, env), env)
         mean, sd, cnt = _cs_mean_std(x)
         with np.errstate(divide='ignore', invalid='ignore'):
             out = (x - mean) / np.where(sd > 1e-12, sd, np.nan)
@@ -1170,7 +1249,7 @@ def _eval_call(node, env):
     if name == 'normalize':
         # normalize(x, useStd=false, limit=0.0): demean; /std if useStd; clamp to [-limit,limit]
         _arity(name, ev, 1, 3)
-        x = _need_matrix(ev[0], name, env)
+        x = _cs(_need_matrix(ev[0], name, env), env)
         use_std = bool(ev[1]) if len(ev) >= 2 else False
         limit = float(ev[2]) if len(ev) >= 3 else 0.0
         mean, sd, cnt = _cs_mean_std(x)
@@ -1184,7 +1263,7 @@ def _eval_call(node, env):
     if name == 'winsorize':
         # winsorize(x, std=4): clamp to mean +/- std*sd
         _arity(name, ev, 1, 2)
-        x = _need_matrix(ev[0], name, env)
+        x = _cs(_need_matrix(ev[0], name, env), env)
         k = float(ev[1]) if len(ev) >= 2 else 4.0
         mean, sd, cnt = _cs_mean_std(x)
         lo = mean - k * sd
@@ -1194,7 +1273,7 @@ def _eval_call(node, env):
     if name == 'scale':
         # scale(x, scale=1, longscale=1, shortscale=1)
         _arity(name, ev, 1, 4)
-        x = _need_matrix(ev[0], name, env)
+        x = _cs(_need_matrix(ev[0], name, env), env)
         sc = float(ev[1]) if len(ev) >= 2 else 1.0
         ls = float(ev[2]) if len(ev) >= 3 else 1.0
         ss = float(ev[3]) if len(ev) >= 4 else 1.0
@@ -1220,34 +1299,38 @@ def _eval_call(node, env):
     # ---- Batch 1: group ----
     if name in ('group_rank', 'group_zscore', 'group_scale', 'group_mean', 'group_backfill'):
         if name == 'group_backfill':
+            # group_backfill(x, group, d, std=4): a NaN cell is filled with the
+            # winsorized (mean +/- std*sd) mean of the same group's non-NaN
+            # values over the last d days, t-d+1..t (Brain semantics). Audit
+            # P2: the old version ignored d and used the same-day group mean.
             _arity(name, ev, 3, 4)
-            x = _need_matrix(ev[0], name, env)
-            w = int(ev[2]) if isinstance(ev[2], (int, float)) else 20
+            x = _cs(_need_matrix(ev[0], name, env), env)
+            w = int(ev[2]) if isinstance(ev[2], (int, float)) and int(ev[2]) >= 1 else 20
+            kstd = float(ev[3]) if len(ev) >= 4 else 4.0
             g = ev[1]
+            T_, N_ = x.shape
             if isinstance(g, GroupVal):
-                arr = g.arr
-                out = x.copy()
-                for val in np.unique(arr):
-                    cols = arr == val
-                    sub = out[:, cols]
-                    valid = np.isfinite(sub)
-                    cnt = valid.sum(1)
-                    ssum = np.where(valid, sub, 0.0).sum(1)
-                    mean = np.where(cnt > 0, ssum / np.maximum(cnt, 1), np.nan)
-                    for t in range(x.shape[0]):
-                        miss = ~np.isfinite(sub[t])
-                        if miss.any() and np.isfinite(mean[t]):
-                            # winsorized-ish fill capped at w-day lookback mean proxy
-                            sub[t, miss] = mean[t]
-                    out[:, cols] = sub
-                return out
-            gm = _need_matrix(g, name, env)
-            # dynamic: fill NaN with cross-group row mean
-            m = np.isfinite(x)
-            rowmean = np.where(m.any(1, keepdims=True), np.where(m, x, 0.0).sum(1, keepdims=True) / m.sum(1, keepdims=True).clip(min=1), np.nan)
-            return np.where(np.isfinite(x), x, rowmean)
+                gm = np.broadcast_to(np.asarray(g.arr, dtype=np.float64), (T_, N_))
+            else:
+                gm = _need_matrix(g, name, env)
+            out = x.copy()
+            for t in range(T_):
+                miss = ~np.isfinite(x[t]) & np.isfinite(gm[t])
+                if not miss.any():
+                    continue
+                lo = max(0, t - w + 1)
+                for val in np.unique(gm[t][miss]):
+                    win = x[lo:t + 1][gm[lo:t + 1] == val]
+                    win = win[np.isfinite(win)]
+                    if len(win) == 0:
+                        continue
+                    mu, sd = float(win.mean()), float(win.std())
+                    if sd > 0:
+                        win = np.clip(win, mu - kstd * sd, mu + kstd * sd)
+                    out[t, miss & (gm[t] == val)] = float(win.mean())
+            return out
         _arity(name, ev, 2)
-        x = _need_matrix(ev[0], name, env)
+        x = _cs(_need_matrix(ev[0], name, env), env)
         g = ev[1]
         garr = g.arr if isinstance(g, GroupVal) else _need_matrix(g, name, env)
         if name == 'group_mean':
@@ -1261,9 +1344,7 @@ def _eval_call(node, env):
         if name == 'group_rank':
             def _grank(row, mask):
                 v = row[mask]
-                order = np.argsort(v, kind='stable')
-                ranks = np.empty_like(v, dtype=np.float64)
-                ranks[order] = np.arange(len(v))
+                ranks = _avg_rank0(v)  # ties share average rank (audit P1-8)
                 res = np.full_like(row, np.nan)
                 res[mask] = ranks / max(len(v) - 1, 1)
                 return res
@@ -1294,7 +1375,7 @@ def _eval_call(node, env):
             x = _need_matrix(ev[0], name, env)
             if len(ev) == 2:
                 n = max(2, int(float(ev[1])))
-                r = _cs_rank(x)
+                r = _cs_rank(_cs(x, env))
                 out = np.floor(np.clip(r, 0, 1 - 1e-9) * n)
                 return np.where(np.isfinite(x), out, np.nan)
             lo, hi = float(ev[1]), float(ev[2])
@@ -1549,6 +1630,10 @@ def _eval_call(node, env):
         for t in range(T):
             xt = x[t]
             finite = np.isfinite(xt)
+            # Audit P2: the operator runs BEFORE the simulator's book
+            # normalization, so express h as a fraction of today's gross
+            # signal (sum|x|), not raw signal units.
+            gross_t = float(np.abs(xt[finite]).sum()) if finite.any() else 0.0
             no_pos = ~np.isfinite(pos)
             # first valid observation seeds the position
             seed = finite & no_pos
@@ -1557,7 +1642,7 @@ def _eval_call(node, env):
             carry = np.isfinite(pos) & finite & ~seed
             move = np.full(N, np.nan)
             move[carry] = np.abs(xt[carry] - pos[carry])
-            big = carry & (move > h)
+            big = carry & (move > h * gross_t)
             pos[big] = xt[big]
             # NaN in x -> keep previous pos (acts as backfill); if no
             # previous pos, stays NaN
@@ -1579,7 +1664,7 @@ def _eval_call(node, env):
         # after regressing on factors (plus intercept) each day.
         # x = beta*f + eps -> returns eps.
         _arity(name, ev, 2, 6)
-        x = _need_matrix(ev[0], name, env)
+        x = _cs(_need_matrix(ev[0], name, env), env)
         factors = [_need_matrix(v, name, env) for v in ev[1:]]
         T, N = x.shape
         out = np.full_like(x, np.nan)
@@ -1606,6 +1691,35 @@ def _eval_call(node, env):
         return out
 
     raise WQError(f"Unknown operator '{name}'")
+
+
+_KNOWN_OPERATORS = None
+
+
+def known_operators():
+    """Sorted names of every operator _eval_call implements.
+
+    Derived from this module's own dispatch chain (``name == '...'`` and
+    ``name in (...)`` tests inside ``_eval_call``) so UIs and agents can list
+    operators without a hand-maintained copy drifting from the engine.
+    """
+    global _KNOWN_OPERATORS
+    if _KNOWN_OPERATORS is None:
+        import ast
+        import inspect
+        tree = ast.parse(inspect.getsource(_eval_call))
+        names = set()
+        for node in ast.walk(tree):
+            if not (isinstance(node, ast.Compare) and isinstance(node.left, ast.Name)
+                    and node.left.id == 'name' and len(node.ops) == 1):
+                continue
+            comp = node.comparators[0]
+            if isinstance(node.ops[0], ast.Eq) and isinstance(comp, ast.Constant):
+                names.add(comp.value)
+            elif isinstance(node.ops[0], ast.In) and isinstance(comp, (ast.Tuple, ast.List, ast.Set)):
+                names.update(e.value for e in comp.elts if isinstance(e, ast.Constant))
+        _KNOWN_OPERATORS = sorted(n for n in names if isinstance(n, str))
+    return list(_KNOWN_OPERATORS)
 
 
 def _eval_call_scoped(node, env, scope):
@@ -1642,10 +1756,20 @@ def eval_node(node, env):
             return _arith(node.op, l, r, node.op)
         if node.op in ('<', '>', '<=', '>=', '==', '!='):
             return _compare(node.op, l, r, node.op)
-        if node.op == '&':
-            return (_boolify(l) & _boolify(r)).astype(np.float64)
-        if node.op == '|':
-            return (_boolify(l) | _boolify(r)).astype(np.float64)
+        if node.op in ('&', '|'):
+            # Same NaN rule as and()/or() (audit P2): NaN in -> NaN out.
+            res = (_boolify(l) & _boolify(r)) if node.op == '&' else (_boolify(l) | _boolify(r))
+            out = np.asarray(res, dtype=np.float64)
+            nanmask = None
+            for v in (l, r):
+                if isinstance(v, np.ndarray):
+                    m_ = np.isnan(v)
+                    nanmask = m_ if nanmask is None else (nanmask | m_)
+            if nanmask is not None:
+                out = np.where(nanmask, np.nan, out)
+            elif any(isinstance(v, float) and v != v for v in (l, r)):
+                return float('nan')
+            return out if out.ndim else float(out)
         raise WQError(f"Unknown operator '{node.op}'")
     if isinstance(node, Call):
         try:

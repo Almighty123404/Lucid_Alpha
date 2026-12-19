@@ -1,5 +1,4 @@
 import os
-import pickle
 
 import numpy as np
 import yfinance as yf
@@ -35,16 +34,19 @@ def _download_ohlcv(tickers, start, end):
     tickers = list(dict.fromkeys(tickers))
     data = yf.download(
         tickers, start=start, end=end,
-        auto_adjust=True, progress=False, threads=True, group_by="ticker",
+        # Audit P2: raw (unadjusted) price levels for price fields; total-return
+        # math uses "Adj Close" separately. auto_adjust=True back-adjusted the
+        # LEVELS with future dividends/splits (a look-ahead in price filters).
+        auto_adjust=False, progress=False, threads=True, group_by="ticker",
     )
     if data.empty:
         raise RuntimeError("yfinance returned empty data")
     if len(tickers) == 1:
         t = tickers[0]
         cols = {}
-        for k in ("Open", "High", "Low", "Close", "Volume"):
+        for k in ("Open", "High", "Low", "Close", "Adj Close", "Volume"):
             if k in data.columns:
-                cols[k.lower()] = data[k].values[:, None]
+                cols[k.lower().replace(" ", "")] = data[k].values[:, None]
         idx = data.index.values.astype("datetime64[D]")
         return idx, cols, tickers
 
@@ -57,6 +59,7 @@ def _download_ohlcv(tickers, start, end):
     lows = np.full((T, N), np.nan)
     closes = np.full((T, N), np.nan)
     volumes = np.full((T, N), np.nan)
+    adjs = np.full((T, N), np.nan)
     for j, t in enumerate(tickers):
         try:
             sub = data[t] if t in data.columns.get_level_values(0) else None
@@ -67,19 +70,23 @@ def _download_ohlcv(tickers, start, end):
             lows[:, j] = sub["Low"].values if "Low" in sub else np.nan
             closes[:, j] = sub["Close"].values if "Close" in sub else np.nan
             volumes[:, j] = sub["Volume"].values if "Volume" in sub else np.nan
+            adjs[:, j] = sub["Adj Close"].values if "Adj Close" in sub else closes[:, j]
         except Exception:
             continue
-    cols = {"open": opens, "high": highs, "low": lows, "close": closes, "volume": volumes}
+    cols = {"open": opens, "high": highs, "low": lows, "close": closes, "volume": volumes,
+            "adjclose": adjs}
     return dates, cols, tickers
 
 
-def _filter_universe(dates, cols, tickers, min_coverage=0.7):
+def _filter_universe(dates, cols, tickers, min_days=63):
     closes = cols["close"]
     T = closes.shape[0]
     keep = []
     for j in range(closes.shape[1]):
-        cov = np.isfinite(closes[:, j]).mean()
-        if cov >= min_coverage and np.isfinite(closes[-1, j]):
+        # Audit P0-5: no "alive on the last day" or 70%-coverage requirement:
+        # both select on the future (survivors, names listed early). Keep any
+        # name with a minimal trading history.
+        if int(np.isfinite(closes[:, j]).sum()) >= min_days:
             keep.append(j)
     if not keep:
         raise RuntimeError("No tickers passed coverage filter")
@@ -93,34 +100,66 @@ def _filter_universe(dates, cols, tickers, min_coverage=0.7):
     return dates_f, cols_f, filtered_tickers
 
 
+_CACHE_COLS = ("open", "high", "low", "close", "volume", "adjclose")
+
+
+def _save_cache(path, requested, dates, cols, kept):
+    """Write the filtered download as a plain .npz (no pickle, atomic rename).
+
+    The cache records BOTH the requested tickers (the cache key) and the kept
+    tickers (after the coverage filter). Comparing the request against the
+    kept list made every cache hit fail whenever a ticker was filtered out.
+    """
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    tmp = path + ".tmp.npz"
+    np.savez(tmp, dates=np.asarray(dates, dtype="datetime64[D]"),
+             requested=np.asarray(sorted(requested), dtype=str),
+             kept=np.asarray(kept, dtype=str),
+             **{f"col_{k}": np.asarray(cols.get(k, cols["close"]), dtype=np.float64)
+                for k in _CACHE_COLS})  # adjclose falls back to close
+    os.replace(tmp, path)
+
+
+def _load_cache(path, requested):
+    """Return (dates, cols, kept) or None when absent, unreadable or stale."""
+    if not os.path.exists(path):
+        return None
+    try:
+        with np.load(path, allow_pickle=False) as z:
+            if list(z["requested"]) != sorted(requested):
+                return None
+            cols = {k: z[f"col_{k}"] for k in _CACHE_COLS}
+            return z["dates"], cols, [str(t) for t in z["kept"]]
+    except (OSError, KeyError, ValueError):
+        return None
+
+
 def generate_real_panel(seed=7, n_stocks=200, start="2020-01-01", end="2022-12-31",
                         tickers=None, cache_path=None, use_cache=True):
     rng = np.random.default_rng(seed)
 
     if tickers is None:
-        tickers = DEFAULT_TICKERS[: max(n_stocks, len(DEFAULT_TICKERS))]
-        tickers = tickers[:n_stocks]
+        tickers = DEFAULT_TICKERS[:n_stocks]
     else:
         tickers = list(tickers)[:n_stocks]
+    # De-duplicate (order-preserving) after slicing so the default request keeps
+    # the same 195 unique names it always downloaded; DEFAULT_TICKERS repeats
+    # NFLX/CHTR/MAR/NTRS/CMCSA within its first 200 entries.
+    tickers = list(dict.fromkeys(tickers))
 
     if cache_path is None:
         import hashlib
         ticker_key = hashlib.sha256(",".join(sorted(tickers)).encode()).hexdigest()[:12]
-        safe = f"{start}_{end}_{len(tickers)}_{ticker_key}"
-        cache_path = os.path.join(os.path.dirname(__file__), "cache", f"yfinance_{safe}.pkl")
-    if use_cache and os.path.exists(cache_path):
-        with open(cache_path, "rb") as f:
-            cached = pickle.load(f)
-        if sorted(cached.get("tickers", [])) != sorted(tickers):
-            raise ValueError("real-data cache ticker metadata does not match request")
-        dates, cols, kept = cached["dates"], cached["cols"], cached["tickers"]
+        safe = f"v2_{start}_{end}_{len(tickers)}_{ticker_key}"
+        cache_path = os.path.join(os.path.dirname(__file__), "cache", f"yfinance_{safe}.npz")  # v2: raw + adj close
+    cached = _load_cache(cache_path, tickers) if use_cache else None
+    if cached is not None:
+        dates, cols, kept = cached
     else:
         dates, cols, kept = _download_ohlcv(tickers, start, end)
         dates, cols, kept = _filter_universe(dates, cols, kept)
         if use_cache:
-            os.makedirs(os.path.dirname(cache_path), exist_ok=True)
-            with open(cache_path, "wb") as f:
-                pickle.dump({"dates": dates, "cols": cols, "tickers": kept}, f)
+            _save_cache(cache_path, tickers, dates, cols, kept)
 
     T, N = cols["close"].shape
     close = cols["close"].astype(np.float64)
@@ -129,52 +168,58 @@ def generate_real_panel(seed=7, n_stocks=200, start="2020-01-01", end="2022-12-3
     low = cols["low"].astype(np.float64)
     volume = cols["volume"].astype(np.float64)
 
-    for arr in (close, open_, high, low):
-        mask = ~np.isfinite(arr)
-        if mask.any():
-            for j in range(N):
-                col = arr[:, j]
-                valid = np.isfinite(col)
-                if valid.any():
-                    last = np.nan
-                    for t in range(T):
-                        if valid[t]:
-                            last = col[t]
-                        elif np.isfinite(last):
-                            col[t] = last
-                    arr[:, j] = col
-
+    adj = cols.get("adjclose", close).astype(np.float64)
+    # Audit P0-5: no forward-fill. A missing print stays NaN so pasteurization
+    # drops the name that day, instead of a fabricated 0% return on a stale
+    # price. Total return from Adj Close (dividends included).
     returns = np.full_like(close, np.nan)
-    returns[1:] = close[1:] / close[:-1] - 1.0
+    with np.errstate(divide='ignore', invalid='ignore'):
+        returns[1:] = adj[1:] / adj[:-1] - 1.0
     returns[0] = 0.0
     returns = np.where(np.isfinite(returns), returns, 0.0)
 
     dollar_vol = close * volume
     adv20 = _roll_mean(np.where(np.isfinite(dollar_vol), dollar_vol, np.nan), 20)
 
-    cap = close * 1e8
+    # Audit P0-5: no real shares outstanding here, so no fake market cap
+    # (close*1e8 made "size" a price-level signal). cap is NaN by design.
+    cap = np.full_like(close, np.nan)
 
-    sector = rng.integers(0, 10, N)
-    industry = sector * 3 + rng.integers(0, 3, N)
-    subindustry = industry * 2 + (np.arange(N) % 2)  # deterministic: no RNG (see data_gen note)
+    # Audit P0-5: no real GICS map is available, so sector/industry are ONE
+    # group (=> INDUSTRY/SECTOR neutralization reduces to MARKET) rather than
+    # random labels. The draws are kept so the overlay RNG stream is unchanged.
+    _ = rng.integers(0, 10, N)
+    _ = rng.integers(0, 3, N)
+    sector = np.zeros(N, dtype=int)
+    industry = np.zeros(N, dtype=int)
+    subindustry = np.zeros(N, dtype=int)
 
-    liq = np.nanmean(dollar_vol, axis=0)
+    # Coverage-mask liquidity rank from the FIRST quarter only (audit P2:
+    # the full-sample mean leaked later liquidity into early masks).
+    _q = min(T, 63)
+    with np.errstate(invalid='ignore'):
+        liq = np.nanmean(dollar_vol[:_q], axis=0)
     liq_rank = _rank1d(np.where(np.isfinite(liq), liq, 0.0))
 
     # Sec 3.3: short-tenor IV is a sparser subset of longer-tenor coverage.
     p_iv = 0.10 + 0.85 * liq_rank[None, :] ** 2
     rv20 = _roll_std(returns, 20)
-    med_rv = np.nanmedian(rv20, axis=0)
-    rv20 = np.where(np.isfinite(rv20), rv20, med_rv)
+    # Warm-up fill: same-day cross-sectional median (no future rows).
+    with np.errstate(invalid='ignore'):
+        _xs = np.nanmedian(rv20, axis=1, keepdims=True)
+    rv20 = np.where(np.isfinite(rv20), rv20, np.where(np.isfinite(_xs), _xs, 0.016))
     iv_base = rv20 * np.sqrt(252.0) * 100.0 * (1.05 + rng.normal(0.0, 0.08, (T, N))) + 8.0
     # GK anchor mirrors data_gen (range estimator on executed OHLC; rv20 stays
-    # close-based for hv_20 definition stability). Real OHLC includes genuine
-    # overnight gaps, so GK earns its keep here more than on synthetic bars.
+    # close-based for hv_20 definition stability). Note: Garman-Klass uses
+    # only intraday O/H/L/C, so it EXCLUDES overnight gaps and runs below
+    # close-to-close vol on gappy names (corrected comment, audit P2).
     from iv_surface import garman_klass_estimate as _gk
     from data_gen import _roll_mean as _rm
     _gk_ann = np.sqrt(_rm(np.where(np.isfinite(close),
                                    _gk(open_, high, low, close) ** 2, np.nan), 20))
-    _gk_ann = np.where(np.isfinite(_gk_ann), _gk_ann, np.nanmedian(_gk_ann, axis=0))
+    with np.errstate(invalid='ignore'):
+        _gxs = np.nanmedian(_gk_ann, axis=1, keepdims=True)
+    _gk_ann = np.where(np.isfinite(_gk_ann), _gk_ann, np.where(np.isfinite(_gxs), _gxs, 0.016))
     iv_base = _gk_ann * np.sqrt(252.0) * 100.0 * (1.05 + rng.normal(0.0, 0.08, (T, N))) + 8.0
     # C6 SSVI mirror (see data_gen): arbitrage-free slices, not ad-hoc
     # multiples. Asymmetry (documented): no regime mult here — realized real
@@ -309,7 +354,7 @@ def generate_real_panel(seed=7, n_stocks=200, start="2020-01-01", end="2022-12-3
     # stay synthetic APPROX). Real panel specifics: shares_out is constant
     # 1e8 (cap = close*1e8 by construction); size proxy = liq_rank scale.
     _fin = np.isfinite(close)
-    _shares = np.full((T, N), 1e8)
+    _shares = np.full((T, N), np.nan)  # unknown: no fake 1e8 (audit P0-5)
     vwap = np.where(_fin, (high + low + close) / 3.0, np.nan)
     shares_out = np.where(_fin, _shares, np.nan)
     adv60 = _roll_mean(np.where(np.isfinite(dollar_vol), dollar_vol, np.nan), 60)
@@ -431,6 +476,14 @@ def generate_real_panel(seed=7, n_stocks=200, start="2020-01-01", end="2022-12-3
                   report_lag_days={'sales': 0, 'margin': 0, 'assets': 0,
                                    'debt': 0, 'cashflow_op': 0})
     panel.tickers = kept
+    panel.data_caveats = [
+        "REAL price panel with SURVIVORSHIP BIAS: the ticker list is today's large caps, "
+        "so names that died or shrank since the start date are missing (audit P0-5).",
+        "No real sector map: sector/industry groups are a single group, so INDUSTRY or "
+        "SECTOR neutralization equals MARKET.",
+        "cap and shares_out are NaN; all fundamentals, news, analyst and IV fields are "
+        "SYNTHETIC overlays with no link to these real returns.",
+    ]
     validate_panel(panel)  # Phase 2: fail loudly on malformed panels
     panel.dataset_id = fingerprint_panel(dates, fields, vector_fields, groups=groups,
                                          subuniverse=subuniverse, backend="yfinance",

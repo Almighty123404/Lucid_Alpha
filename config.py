@@ -88,6 +88,22 @@ CUTOFFS = {
     # reported as transition info (see simulate() self_corr_2y fields).
     "self_corr_window_years": {"value": 4, "provenance": APPROX + " — S1 4Y window; was 2Y (Khdeng/jglazar 2023 notes, superseded)"},
     "book_size": {"value": 1.0, "provenance": SOURCED},
+    # BRAIN submission-check DIAGNOSTICS (reported in rep['brain_checks'],
+    # never part of `passed`; gate invariance untouched). Calibrated
+    # 2026-12-19 from 275 of the user's own BRAIN runs
+    # (lucid-alpha-audit/brain_checks_sample.json); limits are ACCOUNT/tier
+    # specific, so override per account via cutoffs.
+    #   LOW_SHARPE limit 1.58 (241 runs) / 2.07 (34, CHN); LOW_2Y_SHARPE uses
+    #   the same limit; IS_LADDER_SHARPE 1.58 / 2.02 (CHN); LOW_RETURNS 0.08.
+    #   Robust-universe limits are RELATIVE: limit = ratio * the alpha's own
+    #   Sharpe (WITH_RATIO) or returns; ratio 0.40 on CHN TOP2000U (3 runs,
+    #   exact), 0.90 on ASI MINVOL1M (1 run). None = use the region table.
+    "brain_sharpe_limit": {"value": None, "provenance": "user BRAIN log: 1.58 default, region table below"},
+    "brain_2y_sharpe_min": {"value": None, "provenance": "user BRAIN log: = account Sharpe limit"},
+    "brain_ladder_sharpe_min": {"value": None, "provenance": "user BRAIN log: 1.58 / 2.02 (CHN)"},
+    "brain_returns_min_pct": {"value": 8.0, "provenance": "user BRAIN log: LOW_RETURNS limit 0.08 (15 runs)"},
+    "brain_robust_universe_frac": {"value": 1.0 / 3.0, "provenance": APPROX + " — robust universe = most liquid third of tradable names"},
+    "brain_robust_ratio": {"value": None, "provenance": "user BRAIN log: 0.40 (CHN TOP2000U), 0.90 (ASI MINVOL1M); region table"},
 }
 
 # Universe tiers as liquidity-ranked slices (Sec 2.1).
@@ -209,11 +225,33 @@ class SimulationSettings:
             return cls.from_dict(json.load(f))
 
 
+# Region defaults for the BRAIN diagnostics (from the user's BRAIN log;
+# regions not listed fall back to "default").
+BRAIN_REGION_LIMITS = {
+    "default": {"sharpe": 1.58, "2y": 1.58, "ladder": 1.58, "robust_ratio": 0.40},
+    "CHN": {"sharpe": 2.07, "2y": 2.07, "ladder": 2.02, "robust_ratio": 0.40},
+    "ASI": {"sharpe": 1.58, "2y": 1.58, "ladder": 1.58, "robust_ratio": 0.90},
+}
+
+
+def brain_limit(kind, region=None, overrides=None):
+    """Resolve a BRAIN-diagnostic limit: explicit cutoff override, then the
+    config value, then the region table."""
+    key = {"sharpe": "brain_sharpe_limit", "2y": "brain_2y_sharpe_min",
+           "ladder": "brain_ladder_sharpe_min", "robust_ratio": "brain_robust_ratio"}[kind]
+    v = get_cutoff(key, overrides)
+    if v is not None:
+        return v
+    tbl = BRAIN_REGION_LIMITS.get(str(region or "").upper(), BRAIN_REGION_LIMITS["default"])
+    return float(tbl[kind])
+
+
 def get_cutoff(name, overrides=None):
     ov = (overrides or {}).get(name, None)
     if ov is not None:
         return float(ov)
-    return float(CUTOFFS[name]["value"])
+    v = CUTOFFS[name]["value"]
+    return None if v is None else float(v)
 
 
 def subuniverse_cutoff(sub_size, alpha_size=None, alpha_sharpe=None,
@@ -230,5 +268,7 @@ def subuniverse_cutoff(sub_size, alpha_size=None, alpha_sharpe=None,
         return float(ov)
     if alpha_size and alpha_sharpe is not None:
         import math
-        return 0.75 * math.sqrt(max(sub_size, 0) / max(alpha_size, 1)) * float(alpha_sharpe)
+        # Floored at 0 (audit P1-2): a negative cutoff would let any
+        # sub-universe Sharpe pass for losing alphas.
+        return max(0.0, 0.75 * math.sqrt(max(sub_size, 0) / max(alpha_size, 1)) * float(alpha_sharpe))
     return float(CUTOFFS["subuniverse_sharpe_min"]["value"])

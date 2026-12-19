@@ -23,8 +23,10 @@ from itertools import combinations
 
 import numpy as np
 
-TRIALS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                           'reports', 'trials.jsonl')
+# LUCID_TRIALS_PATH overrides the location; being an environment variable it
+# also reaches CLI subprocesses (Studio jobs, tests).
+TRIALS_PATH = os.environ.get("LUCID_TRIALS_PATH") or os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), 'reports', 'trials.jsonl')
 AUTO_LOG = True  # simulate() logs every trial; tests set False or redirect
 SCOPE = "default"  # research-question namespace for N_trials multiplicity.
 _LOG = logging.getLogger(__name__)
@@ -63,13 +65,21 @@ def _phi_inv(p):
     return 0.5 * (lo + hi)
 
 
-def deflated_sharpe_ratio(pnl_daily, n_trials, annualization=252.0):
-    """Bailey-LP Deflated Sharpe Ratio in [0, 1].
+def deflated_sharpe_ratio(pnl_daily, n_trials, annualization=252.0, sr_var=None):
+    """Bailey-Lopez de Prado (2014) Deflated Sharpe Ratio in [0, 1].
 
-    pnl_daily: day-t profits (NOT cumulative). n_trials: logged trial count
-    on the same dataset. Uses sample skew/kurtosis and T in observations.
-    Returns 0.0 for degenerate inputs (constant series, T < 30, N < 2 records
-    no evidence — note N<2 alone does not zero it; missing LINEAGE does).
+    pnl_daily: day-t profits (NOT cumulative). n_trials: number of trials in
+    the search that produced this candidate. Every quantity in the formula is
+    PER OBSERVATION (daily): the SR, the expected-max benchmark SR0, the
+    non-normality term and sqrt(T-1). (Quant audit P0-1: an earlier version
+    plugged the ANNUALIZED SR into the daily-T formula and hard-coded
+    V[SR]=1, which turned DSR into a step function of annual SR.)
+
+    sr_var: cross-trial variance of the trials' PER-PERIOD Sharpe estimates
+    (see TrialRegistry.sharpe_var). It is floored at the null sampling
+    variance 1/(T-1), so a narrow trial set never makes SR0 smaller than pure
+    estimation noise would. `annualization` is kept for API compatibility.
+    Returns 0.0 for degenerate inputs (constant series, T < 30, N < 1).
     """
     x = [float(v) for v in pnl_daily[1:] if v == v]
     T = len(x)
@@ -79,14 +89,20 @@ def deflated_sharpe_ratio(pnl_daily, n_trials, annualization=252.0):
     sd = math.sqrt(sum((v - mu) ** 2 for v in x) / max(T - 1, 1))
     if sd < 1e-12:
         return 0.0
-    sr = mu / sd * math.sqrt(annualization)
-    skew = (sum((v - mu) ** 3 for v in x) / T) / (sd ** 3)
-    kurt = (sum((v - mu) ** 4 for v in x) / T) / (sd ** 4)
-    N = max(n_trials, 2)
-    gamma = 0.5772156649
-    q1 = _phi_inv(1.0 - 1.0 / N)
-    qe = _phi_inv(1.0 - 1.0 / (N * math.e))
-    sr0 = math.sqrt(1.0) * ((1.0 - gamma) * q1 + gamma * qe)
+    sr = mu / sd  # per-period (daily) Sharpe
+    sd_pop = math.sqrt(sum((v - mu) ** 2 for v in x) / T)
+    skew = (sum((v - mu) ** 3 for v in x) / T) / (sd_pop ** 3)
+    kurt = (sum((v - mu) ** 4 for v in x) / T) / (sd_pop ** 4)  # non-excess
+    N = max(int(n_trials), 1)
+    null_var = 1.0 / max(T - 1, 1)
+    V = max(float(sr_var), null_var) if (sr_var is not None and sr_var == sr_var) else null_var
+    if N >= 2:
+        gamma = 0.5772156649
+        q1 = _phi_inv(1.0 - 1.0 / N)
+        qe = _phi_inv(1.0 - 1.0 / (N * math.e))
+        sr0 = math.sqrt(V) * ((1.0 - gamma) * q1 + gamma * qe)
+    else:
+        sr0 = 0.0  # single trial: DSR reduces to the Probabilistic SR vs 0
     denom = math.sqrt(max(1.0 - skew * sr + (kurt - 1.0) / 4.0 * sr * sr, 1e-12))
     dsr = _phi((sr - sr0) * math.sqrt(max(T - 1, 1)) / denom)
     return round(min(max(dsr, 0.0), 1.0), 4)
@@ -175,6 +191,27 @@ class TrialRegistry:
             n += 1
         return n
 
+    def sharpe_var(self, dataset_id=None, scope="default", annualization=252.0):
+        """Cross-trial variance of PER-PERIOD Sharpe estimates (for DSR's
+        SR0). Registry rows store annualized Sharpe; converted here. Errored
+        trials (logged with Sharpe 0) are included: they are part of the
+        search. Returns None with fewer than 2 rows."""
+        vals = []
+        for e in self._iter():
+            if dataset_id is not None and e.get("dataset_id") != dataset_id:
+                continue
+            if scope is not None and e.get("scope", "default") != scope:
+                continue
+            try:
+                v = float(e.get("sharpe", 0.0))
+            except (TypeError, ValueError):
+                continue
+            if v == v:
+                vals.append(v / math.sqrt(annualization))
+        if len(vals) < 2:
+            return None
+        return float(np.var(vals, ddof=1))
+
     def has_dataset(self, dataset_id, scope="default"):
         if not dataset_id:
             return False
@@ -182,7 +219,8 @@ class TrialRegistry:
 
 
 def promotion_eligible(rep, registry, dstar=DSR_PROMOTE, scope="default",
-                       peer_pnls=None, alpha_fw=0.05, expect_real=None):
+                       peer_pnls=None, alpha_fw=0.05, expect_real=None,
+                       multiplicity="dataset", n_trials=None):
     """Promotion block. Returns (eligible: bool, info: dict).
 
     eligible requires ALL of: non-empty dataset_id on the report, >=1 logged
@@ -198,6 +236,14 @@ def promotion_eligible(rep, registry, dstar=DSR_PROMOTE, scope="default",
     models, never blocks alone). Peers should be the strongest alternatives
     (e.g. top-3 refs by Sharpe) so the adjustment prices real competition.
 
+    multiplicity: how N_trials is counted for the DSR. "dataset" (default,
+    legacy) counts trials on this report's dataset_id within `scope`.
+    "scope" counts EVERY trial in `scope` across all dataset ids: use it when
+    the search ran on other panels/slices than the one being promoted (GP
+    campaigns evolve on a train slice and promote on a full panel; counting
+    only the full-panel id understated N — quant audit P0-2). n_trials, when
+    given, is a floor on N supplied by the search loop itself.
+
     expect_real (optional): bias table from calibration.expected_real_adjustment.
     When provided, the candidate must ALSO pass Sharpe/Fitness cutoffs on
     bias-adjusted (expected-real) metrics. This is a TIGHTENING (a 7th
@@ -212,8 +258,16 @@ def promotion_eligible(rep, registry, dstar=DSR_PROMOTE, scope="default",
     n = registry.count(dsid, scope)
     if n < 1:
         return False, {"dsr": 0.0, "reasons": [f"no logged N_trials entry for dataset {dsid[:8]} (scope={scope}): DSR=0, blocked"]}
+    if multiplicity not in ("dataset", "scope"):
+        raise ValueError("multiplicity must be 'dataset' or 'scope'")
+    count_id = dsid if multiplicity == "dataset" else None
+    if multiplicity == "scope":
+        n = registry.count(None, scope)
+    if n_trials is not None:
+        n = max(n, int(n_trials))
     pnl = rep.get("pnl", [])
-    dsr = deflated_sharpe_ratio(list(pnl), n)
+    dsr = deflated_sharpe_ratio(list(pnl), n,
+                                sr_var=registry.sharpe_var(count_id, scope))
     reasons = []
     if rep.get("error"):
         reasons.append(f"simulator error: {rep['error']}")
@@ -222,7 +276,7 @@ def promotion_eligible(rep, registry, dstar=DSR_PROMOTE, scope="default",
         reasons.append(f"gates failed: {_fc(rep)}")
     if dsr < dstar:
         reasons.append(f"DSR {dsr} < {dstar} (N={n}, scope={scope})")
-    info = {"dsr": dsr, "n_trials": n, "scope": scope, "dataset_id": dsid[:12], "reasons": reasons}
+    info = {"dsr": dsr, "n_trials": n, "multiplicity": multiplicity, "scope": scope, "dataset_id": dsid[:12], "reasons": reasons}
     if expect_real:
         from calibration import expected_real_metrics as _erm
         from config import get_cutoff as _gc
@@ -268,7 +322,7 @@ def _stationary_bootstrap_index(T, B, q, rng):
         t = 0
         start = int(rng.integers(T))
         while t < T:
-            L = 1 + int(rng.geometric(q))
+            L = int(rng.geometric(q))  # support {1,2,..}, mean 1/q (audit P2)
             for k in range(L):
                 if t >= T:
                     break
@@ -374,8 +428,10 @@ def pbo_diagnostic(model_pnls, S=8):
     """
     Ms = [np.asarray(m[1:], dtype=np.float64) for m in model_pnls]
     K = len(Ms)
-    if K < 2:
-        return {"pbo": None, "reason": "need >= 2 models"}
+    if K < 10:
+        # Docstring contract (audit P2): CSCV PBO is uninformative below
+        # ~10 models, so do not emit a number that looks meaningful.
+        return {"pbo": None, "reason": "need >= 10 models"}
     n = min(len(m) for m in Ms)
     Ms = [m[-n:] for m in Ms]
     blocks = np.array_split(np.arange(n), S)

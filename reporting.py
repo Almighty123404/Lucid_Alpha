@@ -22,20 +22,67 @@ import numpy as np
 
 ENGINE_VERSION = "artifact-v1"
 
+from config import GATE_VERSION as _GATE_VERSION, CONFIG_VERSION as _CONFIG_VERSION  # noqa: E402
+
 
 def hash_expr(expr):
     """SHA-256 of the raw expression string (privacy-preserving identity)."""
     return hashlib.sha256(str(expr).encode("utf-8")).hexdigest()
 
 
+_REPO_DIR = os.path.dirname(os.path.abspath(__file__))
+
+
 def git_sha():
+    """HEAD of the Lucid Alpha checkout (not of the caller's cwd)."""
     try:
         out = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True,
-                             text=True, check=True, timeout=5)
+                             text=True, check=True, timeout=5, cwd=_REPO_DIR)
         sha = out.stdout.strip()
         return sha if len(sha) == 40 else ""
     except Exception:
         return ""
+
+
+def git_dirty():
+    """True/False when the checkout has uncommitted changes; None if unknown."""
+    try:
+        out = subprocess.run(["git", "status", "--porcelain", "--untracked-files=no"],
+                             capture_output=True, text=True, check=True, timeout=5,
+                             cwd=_REPO_DIR)
+        return bool(out.stdout.strip())
+    except Exception:
+        return None
+
+
+def _environment():
+    import platform
+    from importlib import metadata
+    pkgs = {}
+    for name in ("numpy", "numba", "duckdb", "yfinance"):
+        try:
+            pkgs[name] = metadata.version(name)
+        except metadata.PackageNotFoundError:
+            pkgs[name] = None
+    return {"python": platform.python_version(), "packages": pkgs}
+
+
+def run_key(expr, settings, dataset_id, mode):
+    """Content identity of a run: same expression + full settings + data + mode.
+
+    Unlike run_id (a unique folder name per execution), run_key is identical
+    for repeated executions of the same experiment, which lets batches skip
+    work already done (``fastexp batch --resume``). Settings are normalised
+    through SimulationSettings so defaults and explicit values hash the same.
+    """
+    from config import SimulationSettings
+    try:
+        full = SimulationSettings.from_dict(dict(settings or {})).to_dict()
+    except (TypeError, ValueError):  # invalid settings still get a stable key
+        full = dict(settings or {})
+    blob = json.dumps({"e": str(expr), "s": full, "d": dataset_id or "", "m": str(mode)},
+                      sort_keys=True, default=str)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
 
 
 def make_run_id(expr_hash, ts=None):
@@ -68,7 +115,29 @@ def _manifest(rep, expr, seed, mode, include_private, run_id):
         "created_at": _iso_now(),
         "private_data": bool(include_private),
         "status": _status(rep),
+        "run_key": run_key(expr, st, rep.get("dataset_id", ""), mode),
+        "labels": _labels(rep, include_private),
+        # Everything below is needed to reproduce the run exactly; the compact
+        # "settings" block above is kept unchanged for existing readers.
+        "simulation_settings": dict(st),
+        "exec_settings": rep.get("exec_settings"),
+        "unevaluated_gates": list(rep.get("unevaluated_gates", [])),
+        "gate_window": rep.get("gate_window"),
+        "gate_version": _GATE_VERSION,
+        "config_version": _CONFIG_VERSION,
+        "engine_version": ENGINE_VERSION,
+        "git_dirty": git_dirty(),
+        "environment": _environment(),
     }
+
+
+def _labels(rep, include_private):
+    """Optional name/family (always) and hypothesis (private runs only)."""
+    lab = rep.get("labels") or {}
+    out = {k: str(lab[k]) for k in ("name", "family") if lab.get(k)}
+    if include_private and lab.get("hypothesis"):
+        out["hypothesis"] = str(lab["hypothesis"])
+    return out
 
 
 def _iso_now():
@@ -228,7 +297,14 @@ def write_exposures_csv(path, a):
 def _svg_line(series_list, width=640, height=200, names=None, title="", x=None):
     """series_list: list of 1-D arrays to overlay; names optional labels."""
     import html as _html
-    series = [np.asarray(s, dtype=np.float64) for s in series_list]
+    series = [np.asarray(s, dtype=np.float64).ravel() for s in series_list]
+    series = [s for s in series if s.size]  # errored runs carry no PnL
+    if not series:
+        return (f'<svg viewBox="0 0 {width} {height}" xmlns="http://www.w3.org/2000/svg" '
+                f'preserveAspectRatio="none" style="width:100%;height:{height}px">'
+                f'<rect width="100%" height="100%" fill="#fff"/>'
+                f'<text x="6" y="12" font-size="11" fill="#333">{_html.escape(title)}</text>'
+                f'<text x="6" y="30" font-size="11" fill="#999">no data</text></svg>')
     flat = [v for s in series for v in np.where(np.isfinite(s), s, np.nan)]
     flat = [v for v in flat if not np.isnan(v)]
     if not flat:
