@@ -22,20 +22,49 @@ import numpy as np
 
 ENGINE_VERSION = "artifact-v1"
 
+from config import GATE_VERSION as _GATE_VERSION, CONFIG_VERSION as _CONFIG_VERSION  # noqa: E402
+
 
 def hash_expr(expr):
     """SHA-256 of the raw expression string (privacy-preserving identity)."""
     return hashlib.sha256(str(expr).encode("utf-8")).hexdigest()
 
 
+_REPO_DIR = os.path.dirname(os.path.abspath(__file__))
+
+
 def git_sha():
+    """HEAD of the Lucid Alpha checkout (not of the caller's cwd)."""
     try:
         out = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True,
-                             text=True, check=True, timeout=5)
+                             text=True, check=True, timeout=5, cwd=_REPO_DIR)
         sha = out.stdout.strip()
         return sha if len(sha) == 40 else ""
     except Exception:
         return ""
+
+
+def git_dirty():
+    """True/False when the checkout has uncommitted changes; None if unknown."""
+    try:
+        out = subprocess.run(["git", "status", "--porcelain", "--untracked-files=no"],
+                             capture_output=True, text=True, check=True, timeout=5,
+                             cwd=_REPO_DIR)
+        return bool(out.stdout.strip())
+    except Exception:
+        return None
+
+
+def _environment():
+    import platform
+    from importlib import metadata
+    pkgs = {}
+    for name in ("numpy", "numba", "duckdb", "yfinance"):
+        try:
+            pkgs[name] = metadata.version(name)
+        except metadata.PackageNotFoundError:
+            pkgs[name] = None
+    return {"python": platform.python_version(), "packages": pkgs}
 
 
 def make_run_id(expr_hash, ts=None):
@@ -68,6 +97,16 @@ def _manifest(rep, expr, seed, mode, include_private, run_id):
         "created_at": _iso_now(),
         "private_data": bool(include_private),
         "status": _status(rep),
+        # Everything below is needed to reproduce the run exactly; the compact
+        # "settings" block above is kept unchanged for existing readers.
+        "simulation_settings": dict(st),
+        "exec_settings": rep.get("exec_settings"),
+        "unevaluated_gates": list(rep.get("unevaluated_gates", [])),
+        "gate_version": _GATE_VERSION,
+        "config_version": _CONFIG_VERSION,
+        "engine_version": ENGINE_VERSION,
+        "git_dirty": git_dirty(),
+        "environment": _environment(),
     }
 
 

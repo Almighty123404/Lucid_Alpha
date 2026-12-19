@@ -149,3 +149,19 @@ def test_real_data_cache_round_trip(monkeypatch, tmp_path):
     assert len(calls) == 1
     assert len(calls[0]) == len(set(calls[0]))  # duplicates removed
     assert p1.dataset_id == p2.dataset_id
+
+
+def test_manifest_records_full_settings(panel, tmp_path):
+    from reporting import build_run_artifact, validate_manifest
+    from config import GATE_VERSION
+    reps = [simulate("rank(close)", panel, settings={"decay": d}) for d in (0, 10)]
+    mans = [build_run_artifact(r, "rank(close)", seed=11, mode="fast_gate",
+                               out_root=str(tmp_path / str(i)))[1]
+            for i, r in enumerate(reps)]
+    for m in mans:
+        validate_manifest(m)
+        assert m["gate_version"] == GATE_VERSION
+        assert m["environment"]["packages"]["numpy"]
+        assert set(m["simulation_settings"]) >= {"delay", "decay", "region", "nanHandling"}
+    assert mans[0]["simulation_settings"]["decay"] == 0
+    assert mans[1]["simulation_settings"]["decay"] == 10
