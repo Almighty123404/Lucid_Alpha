@@ -63,3 +63,63 @@ def test_reference_pool_can_skip_trial_logging(panel, tmp_path, monkeypatch):
     assert pool
     assert not os.path.exists(path) or os.path.getsize(path) == 0
     assert selection.AUTO_LOG is True
+
+
+def test_engine_operator_registry_covers_dispatch():
+    from fastexpr import known_operators
+    ops = known_operators()
+    for name in ("rank", "abs", "log", "winsorize", "ts_mean", "vec_avg", "trade_when"):
+        assert name in ops
+
+
+def test_server_registry_comes_from_engine():
+    from fastexp.server import _engine_registry
+    from fastexpr import known_operators
+    reg = _engine_registry()
+    assert [o["name"] for o in reg["operators"]] == known_operators()
+    assert "close" in reg["fields"] and "industry" in reg["fields"]
+    for ghost in ("market_cap", "opex", "group"):
+        assert ghost not in reg["fields"]
+
+
+def test_server_result_parsing_and_status():
+    from fastexp.server import _parse_result_line, _job_status
+    assert _parse_result_line('RESULT_JSON {"run_id": "r1", "status": "PASS"}')["run_id"] == "r1"
+    assert _parse_result_line("RUN      : r1") is None
+    assert _parse_result_line("RESULT_JSON {bad") is None
+    assert _job_status(["PASS", "PASS"]) == "PASS"
+    assert _job_status(["PASS", "FAIL"]) == "FAIL"
+    assert _job_status(["PASS", "ERROR"]) == "ERROR"
+    assert _job_status([]) == "ERROR"
+
+
+def test_server_runs_real_cli_and_attributes_runs(monkeypatch, tmp_path):
+    """Two overlapping fake CLI processes each get only their own run ids."""
+    import asyncio
+    import sys
+    import fastexp.server as srv
+
+    script = tmp_path / "fake_cli.py"
+    script.write_text(
+        "import sys, time, json\n"
+        "rid = sys.argv[-1]\n"
+        "time.sleep(0.2)\n"
+        "print('RESULT_JSON ' + json.dumps({'run_id': rid, 'status': 'FAIL'}), flush=True)\n")
+
+    real_exec = asyncio.create_subprocess_exec
+
+    async def fake_exec(*cmd, **kw):
+        # cmd ends with the job's own args; the last one is the run id to report
+        return await real_exec(sys.executable, str(script), cmd[-1],
+                               stdout=kw["stdout"], stderr=kw["stderr"])
+
+    monkeypatch.setattr(srv.asyncio, "create_subprocess_exec", fake_exec)
+
+    async def go():
+        jobs = [srv.JOBS.create("simulate", [rid]) for rid in ("run_a", "run_b")]
+        await asyncio.gather(*(srv._run_cli_now(j, j["args"]) for j in jobs))
+        return jobs
+
+    a, b = asyncio.run(go())
+    assert a["run_ids"] == ["run_a"] and b["run_ids"] == ["run_b"]
+    assert a["status"] == b["status"] == "FAIL"

@@ -47,6 +47,13 @@ MODES = ["fast_gate", "high_fidelity"]
 UNIVERSES = ["TOP3000", "TOP1000", "TOP500", "TOP200"]
 NEUTRALIZATIONS = ["NONE", "MARKET", "SECTOR", "INDUSTRY", "SUBINDUSTRY", "COUNTRY", "EXCHANGE"]
 
+# Resource limits (override with environment variables).
+MAX_CONCURRENT_JOBS = max(1, int(os.environ.get("FASTEXP_MAX_JOBS", "2")))
+MAX_BATCH_EXPRESSIONS = int(os.environ.get("FASTEXP_MAX_BATCH", "500"))
+MAX_UPLOAD_BYTES = int(os.environ.get("FASTEXP_MAX_UPLOAD_BYTES", str(2 * 1024 * 1024)))
+MAX_EXPRESSION_CHARS = 10_000
+RESULT_PREFIX = "RESULT_JSON "  # contract with fastexp.cli._emit_result
+
 
 # --------------------------------------------------------------------------
 # Operator / template registry (served to the editor for autocomplete + docs)
@@ -142,6 +149,35 @@ FIELDS = [
     "sector", "industry", "subindustry", "group",
 ]
 
+def _engine_registry():
+    """Operators and fields as the engine actually supports them.
+
+    The hand-written OPERATORS list above only carries docs; the names come
+    from fastexpr.known_operators() and the fields from a tiny synthetic panel
+    so the editor's autocomplete and linter cannot drift from the engine.
+    """
+    global _REGISTRY
+    if _REGISTRY is None:
+        from fastexpr import known_operators
+        documented = {o["name"]: o for o in OPERATORS}
+        ops = []
+        for name in known_operators():
+            ops.append(documented.get(name) or {
+                "name": name, "sig": f"{name}(...)", "category": "Other",
+                "doc": "Engine operator (see fastexpr.py)."})
+        try:
+            from data_gen import generate
+            p = generate(seed=1, n_stocks=12, start="2020-01-01", end="2020-03-31")
+            fields = sorted(set(p.fields) | set(p.vector_fields) | set(p.groups or {}))
+        except Exception:  # pragma: no cover - fall back to the static list
+            fields = list(FIELDS)
+        _REGISTRY = {"operators": ops, "fields": fields}
+    return _REGISTRY
+
+
+_REGISTRY = None
+
+
 TEMPLATES = [
     {"name": "Momentum", "expr": "rank(ts_zscore(close, 120))",
      "desc": "Ranked trailing price momentum."},
@@ -174,15 +210,10 @@ class JobManager:
         job = {
             "id": job_id, "kind": kind, "args": args, "status": "QUEUED",
             "created_at": time.time(), "proc": None, "logs": [],
-            "queues": set(), "run_ids": [], "returncode": None,
-            "before": self._snapshot(),
+            "queues": set(), "run_ids": [], "results": [], "returncode": None,
         }
         self.jobs[job_id] = job
         return job
-
-    @staticmethod
-    def _snapshot():
-        return set(os.listdir(RUNS_DIR)) if RUNS_DIR.exists() else set()
 
     def publish(self, job, level, text):
         entry = {"ts": time.time(), "level": level, "text": text}
@@ -209,11 +240,38 @@ def _manifest_status(run_dir):
         return None
 
 
-def _new_run_ids(job):
-    after = JOBS._snapshot()
-    new = [d for d in (after - job["before"]) if (RUNS_DIR / d / "manifest.json").exists()]
-    new.sort()
-    return new
+_SLOTS = None
+
+
+def _slots():
+    # Created lazily so it binds to the running event loop.
+    global _SLOTS
+    if _SLOTS is None:
+        _SLOTS = asyncio.Semaphore(MAX_CONCURRENT_JOBS)
+    return _SLOTS
+
+
+def _parse_result_line(text):
+    if not text.startswith(RESULT_PREFIX):
+        return None
+    try:
+        res = json.loads(text[len(RESULT_PREFIX):])
+    except ValueError:
+        return None
+    return res if isinstance(res, dict) and res.get("run_id") else None
+
+
+def _job_status(statuses):
+    """Aggregate per-run statuses: PASS only when every run passed."""
+    if not statuses:
+        return "ERROR"
+    if all(s == "PASS" for s in statuses):
+        return "PASS"
+    if any(s == "ERROR" for s in statuses):
+        return "ERROR"
+    if any(s == "BLOCKED" for s in statuses):
+        return "BLOCKED"
+    return "FAIL"
 
 
 async def _pump(stream, level, job):
@@ -222,11 +280,25 @@ async def _pump(stream, level, job):
         if not line:
             break
         text = line.decode("utf-8", errors="replace").rstrip("\n")
-        if text:
-            JOBS.publish(job, level, text)
+        if not text:
+            continue
+        res = _parse_result_line(text) if level == "INFO" else None
+        if res is not None:
+            # Runs are attributed from the CLI's own report, never by diffing
+            # the runs folder (overlapping jobs used to claim each other's runs).
+            job["results"].append(res)
+            job["run_ids"].append(res["run_id"])
+        JOBS.publish(job, level, text)
 
 
 async def _run_cli(job, args):
+    async with _slots():
+        if job["status"] == "STOPPED":  # stopped while still queued
+            return
+        await _run_cli_now(job, args)
+
+
+async def _run_cli_now(job, args):
     env = dict(os.environ, PYTHONUNBUFFERED="1")
     cmd = [sys.executable, "-u", "-m", "fastexp.cli", *args]
     JOBS.publish(job, "SYSTEM", " ".join(cmd))
@@ -246,22 +318,12 @@ async def _run_cli(job, args):
     rc = await proc.wait()
     job["proc"] = None
     job["returncode"] = rc
-    job["run_ids"] = _new_run_ids(job)
-    if rc != 0:
+    if job["status"] == "STOPPED":
+        pass  # a user stop is final; do not overwrite it with ERROR
+    elif rc != 0:
         job["status"] = "ERROR"
     else:
-        statuses = [_manifest_status(RUNS_DIR / r) for r in job["run_ids"]]
-        statuses = [s for s in statuses if s]
-        if any(s == "PASS" for s in statuses):
-            job["status"] = "PASS"
-        elif any(s == "BLOCKED" for s in statuses):
-            job["status"] = "BLOCKED"
-        elif statuses and all(s == "FAIL" for s in statuses):
-            job["status"] = "FAIL"
-        elif not statuses:
-            job["status"] = "ERROR"
-        else:
-            job["status"] = "ERROR"
+        job["status"] = _job_status([r.get("status") for r in job["results"]])
     JOBS.publish(job, "SYSTEM",
                  f"finished rc={rc} status={job['status']} runs={job['run_ids']}")
 
@@ -270,7 +332,7 @@ async def _run_cli(job, args):
 # Pydantic request models
 # --------------------------------------------------------------------------
 class SimulateRequest(BaseModel):
-    expression: str = Field(..., min_length=1)
+    expression: str = Field(..., min_length=1, max_length=MAX_EXPRESSION_CHARS)
     dataset: str = "synthetic"
     mode: str = "fast_gate"
     seed: int = 11
@@ -282,7 +344,7 @@ class SimulateRequest(BaseModel):
 
 
 class BatchRequest(BaseModel):
-    expressions: list[str] = Field(..., min_length=1)
+    expressions: list[str] = Field(..., min_length=1, max_length=MAX_BATCH_EXPRESSIONS)
     dataset: str = "synthetic"
     mode: str = "fast_gate"
     seed: int = 11
@@ -343,7 +405,7 @@ async def index():
 
 @app.get("/api/v1/operators")
 async def operators():
-    return {"operators": OPERATORS, "fields": FIELDS}
+    return _engine_registry()
 
 
 @app.get("/api/v1/templates")
@@ -402,7 +464,14 @@ def _start_batch(expressions, payload):
             f.write(json.dumps({"name": f"batch_{i}", "expression": e}) + "\n")
     args = ["batch", "--input", str(tmp)] + _common_args(payload)
     job = JOBS.create("batch", args)
-    asyncio.create_task(_run_cli(job, args))
+
+    async def _run_and_cleanup():
+        try:
+            await _run_cli(job, args)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+    asyncio.create_task(_run_and_cleanup())
     return {"job_id": job["id"], "status": job["status"]}
 
 
@@ -420,10 +489,15 @@ async def batch_upload(file: UploadFile = File(...),
         _validate_common(dataset, mode, universe, neutralization, truncation, decay)
     except ValueError as exc:
         return JSONResponse(status_code=422, content={"error": str(exc)})
-    raw = (await file.read()).decode("utf-8", errors="replace")
+    data = await file.read(MAX_UPLOAD_BYTES + 1)
+    if len(data) > MAX_UPLOAD_BYTES:
+        return JSONResponse(status_code=413, content={"error": f"upload exceeds {MAX_UPLOAD_BYTES} bytes"})
+    raw = data.decode("utf-8", errors="replace")
     exprs = _parse_batch_text(raw, file.filename or "")
     if not exprs:
         return JSONResponse(status_code=422, content={"error": "no expressions found in upload"})
+    if len(exprs) > MAX_BATCH_EXPRESSIONS:
+        return JSONResponse(status_code=422, content={"error": f"batch exceeds {MAX_BATCH_EXPRESSIONS} expressions"})
     payload = {"dataset": dataset, "mode": mode, "seed": seed, "universe": universe,
                "neutralization": neutralization, "truncation": truncation,
                "decay": decay, "include_private": include_private}
@@ -490,6 +564,9 @@ async def stop_run(req: StopRequest):
             pass
         JOBS.publish(job, "SYSTEM", "terminate signal sent")
         job["status"] = "STOPPED"
+    elif job["status"] == "QUEUED":
+        JOBS.publish(job, "SYSTEM", "stopped before start")
+        job["status"] = "STOPPED"
     return {"job_id": req.job_id, "status": job["status"]}
 
 
@@ -546,6 +623,9 @@ def main():
     ap.add_argument("--port", type=int, default=8000)
     ns = ap.parse_args()
     print(f"Fastexp Web Studio -> http://{ns.host}:{ns.port}")
+    if ns.host not in ("127.0.0.1", "localhost", "::1"):
+        print("WARNING: the Studio has no authentication; anyone who can reach this "
+              "address can run jobs and read every artifact, including private expressions.")
     uvicorn.run("fastexp.server:app", host=ns.host, port=ns.port, reload=False)
 
 
