@@ -240,7 +240,7 @@ class Competition:
         for team, expr, rep, passed in results:
             slim = {kk: vv for kk, vv in rep.items() if kk != 'pnl'}
             # Phase B8: AlphaEval-style info metrics (display only, never scored).
-            ys = [y['sharpe'] for y in rep.get('yearly', [])]
+            ys = [y['sharpe'] for y in rep.get('yearly_gate', rep.get('yearly', []))]
             import numpy as _np
             stability = round(float(1.0 / (1.0 + _np.std(ys))), 4) if ys else None
             complexity = node_count(expr)

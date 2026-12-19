@@ -230,5 +230,7 @@ def subuniverse_cutoff(sub_size, alpha_size=None, alpha_sharpe=None,
         return float(ov)
     if alpha_size and alpha_sharpe is not None:
         import math
-        return 0.75 * math.sqrt(max(sub_size, 0) / max(alpha_size, 1)) * float(alpha_sharpe)
+        # Floored at 0 (audit P1-2): a negative cutoff would let any
+        # sub-universe Sharpe pass for losing alphas.
+        return max(0.0, 0.75 * math.sqrt(max(sub_size, 0) / max(alpha_size, 1)) * float(alpha_sharpe))
     return float(CUTOFFS["subuniverse_sharpe_min"]["value"])
