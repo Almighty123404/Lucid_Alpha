@@ -5,8 +5,8 @@ Each test pins one finding so it cannot silently return.
 import numpy as np
 import pytest
 
-from fastexpr import eval_program, Env
-from simulator import simulate, _universe_mask, _metrics_from_weights
+from lucid_alpha.engine.fastexpr import eval_program, Env
+from lucid_alpha.engine.simulator import simulate, _universe_mask, _metrics_from_weights
 
 
 def test_gates_use_in_sample_window_only(med_panel):
@@ -66,7 +66,7 @@ def test_delisted_names_lose_liquidity_and_universe_slot(med_panel):
     assert dead.any()
     assert not np.isfinite(med_panel.fields["adv20"][-1, dead]).any()
     assert not np.isfinite(med_panel.fields["cap"][-1, dead]).any()
-    import simulator
+    from lucid_alpha.engine import simulator
     simulator.UNIVERSES.setdefault("TOP100", {"size": 100})
     um = _universe_mask(med_panel, "TOP100")
     assert not um[-1, dead].any()
@@ -132,7 +132,7 @@ def test_group_backfill_uses_lookback_window(panel):
 
 
 def test_null_panel_has_no_edges_and_is_labelled():
-    from data_gen import generate
+    from lucid_alpha.data.data_gen import generate
     a = generate(seed=3, n_stocks=60, start="2020-01-01", end="2020-12-31")
     b = generate(seed=3, n_stocks=60, start="2020-01-01", end="2020-12-31", edge_scale=0.0)
     assert a.dataset_id != b.dataset_id

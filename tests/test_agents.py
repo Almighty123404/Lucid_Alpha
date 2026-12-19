@@ -1,5 +1,5 @@
 """Agent machinery unit tests (no panel needed): fingerprint, dimensions, parsimony."""
-from agents import (skeleton_of, dimension_check, node_count, window_tuple,
+from lucid_alpha.research.agents import (skeleton_of, dimension_check, node_count, window_tuple,
                     alignment_score, _score, TEAM1_TEMPLATES, TEAM2_TEMPLATES)
 import numpy as np
 
@@ -45,8 +45,8 @@ def test_alignment_scores_hypothesis_coverage():
     assert alignment_score("anything", ["foo(bar)"]) is None
 
 def test_vec_ops_and_codebook_dims():
-    from fastexpr import Env, eval_node, parse
-    from data_gen import generate
+    from lucid_alpha.engine.fastexpr import Env, eval_node, parse
+    from lucid_alpha.data.data_gen import generate
     panel = generate(seed=11, n_stocks=30, start="2020-01-01", end="2020-03-31")
     env = Env(panel)
     for e in ["vec_mean(analyst_eps_estimates)", "vec_std(analyst_eps_estimates)",
@@ -61,15 +61,15 @@ def test_vec_ops_and_codebook_dims():
 
 
 def test_family_longest_match_no_collision():
-    from calibration import family_of_expression
+    from lucid_alpha.stats.calibration import family_of_expression
     assert family_of_expression("rank(capex / assets)") == "fundamental"
     assert family_of_expression("rank(opt_open_interest)") == "derivatives"
     assert family_of_expression("vec_mean(analyst_eps_estimates)") == "fundamental"
 
 def test_alias_and_subindustry_support():
-    from fastexpr import Env, eval_node, parse
-    from data_gen import generate
-    from calibration import family_of_expression
+    from lucid_alpha.engine.fastexpr import Env, eval_node, parse
+    from lucid_alpha.data.data_gen import generate
+    from lucid_alpha.stats.calibration import family_of_expression
     panel = generate(seed=11, n_stocks=30, start="2020-01-01", end="2020-03-31")
     env = Env(panel)
     for e in ["rank(revenue / assets)", "rank(ni / sales)", "rank(total_debt / assets)",
@@ -92,8 +92,8 @@ def test_dimension_program_and_if_else_branch_safety():
 
 
 def test_ternary_desugar_eval_dims():
-    from fastexpr import Env, eval_node, parse, to_expr
-    from data_gen import generate
+    from lucid_alpha.engine.fastexpr import Env, eval_node, parse, to_expr
+    from lucid_alpha.data.data_gen import generate
     panel = generate(seed=11, n_stocks=20, start='2020-01-01', end='2020-02-29')
     env = Env(panel)
     n = parse('close > open ? 1 : -1')

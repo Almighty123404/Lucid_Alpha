@@ -75,7 +75,7 @@ not establish live-trading readiness, data-vendor compliance, or profitability.
 ### Gate invariance
 
 Existing promotion gates must not be loosened to improve pass rates. Thresholds
-are centralized in `config.py`, versioned with `GATE_VERSION`, and protected by
+are centralized in `lucid_alpha/core/config.py`, versioned with `GATE_VERSION`, and protected by
 `tests/test_gates_invariant.py`. Tightening a gate is allowed; silently weakening
 one is a defect.
 
@@ -140,14 +140,14 @@ Artifact builder
 ```
 
 The simulator does not import a plotting library or a browser runtime. The
-rendering boundary is `reporting.py`; this keeps the engine usable in minimal
+rendering boundary is `lucid_alpha/reporting.py`; this keeps the engine usable in minimal
 environments and prevents visualization logic from changing gate calculations.
 
 ## Capabilities
 
 ### Expression language
 
-`fastexpr.py` implements a parser/evaluator with:
+`lucid_alpha/engine/fastexpr.py` implements a parser/evaluator with:
 
 - Arithmetic, comparisons, boolean expressions, negation, and ternary syntax.
 - Multi-statement scripts with local intermediate values.
@@ -164,7 +164,7 @@ environments and prevents visualization logic from changing gate calculations.
 
 ### Synthetic data
 
-`data_gen.py` creates deterministic panels with:
+`lucid_alpha/data/data_gen.py` creates deterministic panels with:
 
 - Seeded multi-asset OHLCV data.
 - GJR-GARCH-t style volatility behavior.
@@ -181,7 +181,7 @@ is not a substitute for a licensed historical market database.
 
 ### Real data
 
-`real_data.py` and `providers.py` support a `yfinance`-backed provider. Real
+`lucid_alpha/data/real_data.py` and `lucid_alpha/data/providers.py` support a `yfinance`-backed provider. Real
 data is downloaded on demand, cached locally under `cache/`, and is not treated
 as a redistribution asset. The real-data path also provides synthetic overlays
 for fields that are not supplied by the selected market-data source. These
@@ -190,7 +190,7 @@ options data.
 
 ### Simulation pipeline
 
-`simulator.py` follows the configured sequence:
+`lucid_alpha/engine/simulator.py` follows the configured sequence:
 
 1. Parse and evaluate the expression.
 2. Apply universe selection and liquidity handling.
@@ -209,7 +209,7 @@ self-correlation, yearly and IS/TEST/OS summaries, and long/short counts.
 
 ### Promotion gates
 
-The default gate values in `config.py` are:
+The default gate values in `lucid_alpha/core/config.py` are:
 
 | Gate | Default rule |
 |---|---:|
@@ -241,7 +241,7 @@ implementation-shortfall data.
 
 ### Agent research loop
 
-`agents.py` and `competition.py` implement a structured research loop:
+`lucid_alpha.research.agents` and `lucid_alpha.research.competition` implement a structured research loop:
 
 - Ideator teams propose expressions from balanced template families.
 - Optimizers diagnose failed components before changing them.
@@ -252,12 +252,12 @@ implementation-shortfall data.
 - Repeated dead ends are written to a lessons log.
 - Passed gates are still subject to lineage and statistical promotion checks.
 
-`gp.py` provides grammar-constrained genetic-programming proposals and a Pareto
+`lucid_alpha.research.gp` provides grammar-constrained genetic-programming proposals and a Pareto
 hall of fame. GP proposes candidates; it does not bypass the simulator gates.
 
 ### Statistical selection controls
 
-`selection.py` contains controls intended to reduce false discoveries and
+`lucid_alpha.stats.selection` contains controls intended to reduce false discoveries and
 multiple-testing optimism:
 
 - Bailey and Lopez de Prado Deflated Sharpe Ratio.
@@ -273,14 +273,14 @@ work out of sample.
 
 ### Risk and market-model modules
 
-- `risk.py`: diagnostic risk statistics, never a replacement for promotion gates.
-- `iv_surface.py`: pure-NumPy SSVI-style surface construction and no-arbitrage
+- `lucid_alpha/models/risk.py`: diagnostic risk statistics, never a replacement for promotion gates.
+- `lucid_alpha/models/iv_surface.py`: pure-NumPy SSVI-style surface construction and no-arbitrage
   sufficient-condition checks.
-- `fundamentals.py`: fundamental transformations and accounting features.
-- `sec_pit.py`: offline-first SEC Company Facts/submissions ingestion with an
+- `lucid_alpha/data/fundamentals.py`: fundamental transformations and accounting features.
+- `lucid_alpha/data/sec_pit.py`: offline-first SEC Company Facts/submissions ingestion with an
   explicit User-Agent requirement for network access.
-- `pit.py`: bi-temporal revision storage and leak-free DuckDB lookups.
-- `kernels.py`: Numba top-N execution kernels with a NumPy fallback.
+- `lucid_alpha/data/pit.py`: bi-temporal revision storage and leak-free DuckDB lookups.
+- `lucid_alpha/engine/kernels.py`: Numba top-N execution kernels with a NumPy fallback.
 
 ## Installation
 
@@ -298,6 +298,7 @@ py -3.13 -m venv .venv
 \.venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
+python -m pip install -e . --no-deps
 ```
 
 ### macOS/Linux
@@ -307,6 +308,7 @@ python3.13 -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
+python -m pip install -e . --no-deps
 ```
 
 Dependencies are pinned in `requirements.txt` for reproducible CI and local
@@ -334,13 +336,13 @@ suite by default:
 Run a three-round synthetic competition using the fixed reference pool:
 
 ```bash
-python run.py 3
+python -m lucid_alpha 3
 ```
 
 Run the same workflow with the optional real-data provider:
 
 ```bash
-python run.py 3 --real
+python -m lucid_alpha 3 --real
 ```
 
 Real-data mode downloads through `yfinance`, uses a smaller default panel, and
@@ -350,7 +352,7 @@ provider terms.
 Load simulation settings from JSON:
 
 ```bash
-python run.py 3 --settings my_settings.json
+python -m lucid_alpha 3 --settings my_settings.json
 ```
 
 Example settings file:
@@ -392,7 +394,7 @@ rank(volume / ts_mean(volume, 20))
 ```
 
 Expressions may use fields generated by the selected provider and operators
-implemented by `fastexpr.py`. Unsupported fields or invalid unit combinations
+implemented by `lucid_alpha/engine/fastexpr.py`. Unsupported fields or invalid unit combinations
 fail explicitly rather than silently creating a result.
 
 When writing multi-step expressions, use the parser's supported statement and
@@ -402,7 +404,7 @@ hash.
 
 ## Simulation and Configuration
 
-`SimulationSettings` is the first-class configuration schema in `config.py`.
+`SimulationSettings` is the first-class configuration schema in `lucid_alpha/core/config.py`.
 The default values are:
 
 ```text
@@ -634,7 +636,7 @@ session has a simulation budget. Full guide: [docs/AGENTS.md](docs/AGENTS.md).
 
 ## Competition Workflow
 
-`run.py` is the high-level competition entry point:
+`python -m lucid_alpha` (source: `src/lucid_alpha/cli.py`) is the high-level competition entry point:
 
 1. Build a synthetic or real panel.
 2. Build the fixed reference alpha pool.
@@ -735,27 +737,27 @@ pages, two-run comparison and an artifact audit view over the same files; see
 
 ### PIT fundamentals
 
-`pit.py` stores revision logs with effective and publication timestamps. Lookup
+`lucid_alpha/data/pit.py` stores revision logs with effective and publication timestamps. Lookup
 functions return the latest value that was actually available at the simulated
 decision time. `validate_pit` checks ordering and leak-free behavior.
 
 ### SEC ingestion
 
-`sec_pit.py` is deliberately separate from panel generation. It can ingest SEC
+`lucid_alpha/data/sec_pit.py` is deliberately separate from panel generation. It can ingest SEC
 Company Facts and submissions JSON into append-only DuckDB tables. Network access
 is opt-in and requires an explicit application-identifying User-Agent containing
 a contact email. No API token is accepted or required by the adapter.
 
 ### Real-data provider
 
-The provider interface in `providers.py` separates data acquisition from the
+The provider interface in `lucid_alpha/data/providers.py` separates data acquisition from the
 simulator. This makes it possible to replace `yfinance` with a licensed vendor,
 an internal export, or a logged research dataset without changing the engine
 contract.
 
 ## Calibration
 
-`calibration.py` stores paired simulator predictions and real observations. It
+`lucid_alpha/stats/calibration.py` stores paired simulator predictions and real observations. It
 supports:
 
 - JSONL calibration records.
@@ -791,7 +793,7 @@ python -m pytest tests/test_gates_invariant.py tests/test_simulator.py -q
 Compile the main Python entry points:
 
 ```bash
-python -m py_compile reporting.py fastexp/cli.py
+python -m py_compile src/lucid_alpha/reporting.py src/fastexp/cli.py
 ```
 
 The test suite covers:
@@ -813,38 +815,30 @@ the full test suite. Tests are synthetic-only and do not require network access.
 
 | Path | Responsibility |
 |---|---|
-| `config.py` | Versioned settings, cutoffs, provenance tags, gate invariants, and execution settings |
-| `fastexpr.py` | Parser, AST, evaluator, operators, units, and expression guards |
-| `data_gen.py` | Seeded synthetic market-panel generator and validation |
-| `providers.py` | Pluggable synthetic and real data-provider interface |
-| `real_data.py` | Optional `yfinance` historical panel provider and local cache |
-| `pit.py` | Bi-temporal revisions and DuckDB point-in-time lookups |
-| `sec_pit.py` | Offline-first SEC Company Facts/submissions adapter |
-| `fundamentals.py` | Fundamental feature transforms |
-| `iv_surface.py` | SSVI-style implied-volatility surface utilities |
-| `simulator.py` | Main backtest and gate-evaluation pipeline |
-| `kernels.py` | Numba top-N kernels with NumPy fallback |
-| `risk.py` | Diagnostic risk calculations |
-| `gp.py` | Grammar-constrained genetic-programming proposals |
-| `selection.py` | DSR, PBO, bootstrap, StepM, trial registry, and promotion controls |
-| `calibration.py` | Paired simulator/real calibration records and expected-real adjustments |
-| `agents.py` | Ideator/Optimizer agents and component-level diagnosis |
-| `competition.py` | Multi-round competition, lessons, promotion, and leaderboard |
-| `run.py` | High-level competition entry point and reference pool |
-| `reporting.py` | Artifact writer, static SVG report, Plotly dashboard, compare, and audit support |
-| `fastexp/cli.py` | `simulate`, `batch`, `compare`, and `audit` commands |
-| `fastexp/server.py` | Local FastAPI Web Studio service (async subprocess orchestration, REST + WebSocket) |
-| `fastexp/sdk.py` | Python SDK: `simulate`/`batch` returning a `Run` with DataFrame and inline-display accessors |
-| `fastexp/web/` | Web Studio frontend (Monaco editor, parameter form, queue, console) |
-| `tests/` | Unit, integration, governance, reporting, studio/SDK tests |
-| `scripts/` | Calibration, walk-forward, GP campaign, family-grid, debugging, and context utilities |
-| `reports/` | Regenerable competition outputs and research logs |
-| `calibration/` | Calibration schemas and local JSONL records; private files are ignored |
-| `cache/` | Local downloaded market-data snapshots; ignored by Git |
-| `risk_register.json` | Project risk and evidence register |
+| `src/lucid_alpha/core/` | Versioned settings, cutoffs, gate invariants (`config.py`), paths and `.env` loading |
+| `src/lucid_alpha/models/` | SSVI implied-volatility surfaces and diagnostic risk models |
+| `src/lucid_alpha/data/` | Synthetic generator, yfinance provider, provider interface, PIT store, SEC adapter, fundamentals |
+| `src/lucid_alpha/engine/` | FASTEXPR parser/evaluator, simulation + gate pipeline, Numba kernels |
+| `src/lucid_alpha/stats/` | Deflated Sharpe, PBO, StepM, trial registry, promotion block, calibration |
+| `src/lucid_alpha/research/` | Ideator/Optimizer teams, multi-round competition, genetic programming |
+| `src/lucid_alpha/validate.py` | End-to-end engine self-checks |
+| `src/lucid_alpha/reporting.py` | Artifact writer, static SVG report, Plotly dashboard, compare and audit support |
+| `src/lucid_alpha/cli.py` | Research competition entry point (`python -m lucid_alpha`) |
+| `src/fastexp/` | Applications: CLI, Web Studio server + frontend, SDK, AI agents, MCP server |
+| `tests/` | Unit, integration, governance, reporting, studio/SDK and agent tests |
+| `scripts/` | Calibration, walk-forward, GP campaign, family-grid, debugging and context utilities |
+| `data/calibration/` | Calibration schema and JSONL records; private files are ignored |
+| `data/cache/` | Downloaded market-data snapshots; ignored by Git |
+| `docs/` | Agent guide, architecture and module map, risk register, archived research results |
+| `reports/` | Generated run artifacts, trial and lesson logs; ignored by Git |
+| `pyproject.toml` | Package metadata, optional extras, console scripts, pytest/ruff config |
+| `requirements.txt` | Pinned environment used by CI and Docker |
+| `.env.example` | Environment variables (agent credentials, path overrides) |
+| `Makefile` | install, test, lint, studio, mcp, competition, docker |
 | `Dockerfile` | Reproducible test container |
-| `LICENSE` | MIT license for original Lucid Alpha source |
 | `.github/workflows/ci.yml` | Continuous integration workflow |
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the package dependency rules and the old-to-new module map.
 
 ## Privacy, Copyright, and Data Governance
 

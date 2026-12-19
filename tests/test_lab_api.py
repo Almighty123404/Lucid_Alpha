@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def test_every_engine_operator_is_documented():
-    from fastexpr import known_operators
+    from lucid_alpha.engine.fastexpr import known_operators
     documented = {o["name"] for o in OPERATORS}
     missing = set(known_operators()) - documented
     assert not missing, f"add docs to fastexp/registry.py for: {sorted(missing)}"
@@ -29,8 +29,8 @@ def test_every_engine_operator_is_documented():
 
 @pytest.fixture(scope="module")
 def lab_dirs(panel, tmp_path_factory):
-    from simulator import simulate
-    from reporting import build_run_artifact
+    from lucid_alpha.engine.simulator import simulate
+    from lucid_alpha.reporting import build_run_artifact
     root = tmp_path_factory.mktemp("lab")
     runs = root / "reports" / "runs"
     rep = simulate("-ts_zscore(returns, 21)", panel, (), ())

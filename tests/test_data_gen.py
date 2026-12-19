@@ -7,7 +7,7 @@ the DuckDB PIT grids per test.
 import numpy as np
 import pytest
 
-from data_gen import generate, validate_panel, LAST_PANIC_RATE
+from lucid_alpha.data.data_gen import generate, validate_panel, LAST_PANIC_RATE
 
 
 def test_determinism_same_seed_identical():
@@ -47,7 +47,7 @@ def test_panic_gate_fires_in_2020_not_always():
 
 def test_leverage_sign_favors_unsigned(med_panel, med_refs):
     # Sign reconciliation (item 14a): unsigned debt/assets must beat negated.
-    from simulator import simulate
+    from lucid_alpha.engine.simulator import simulate
     up = simulate("rank(ts_backfill(debt, 32) / ts_backfill(assets, 32))", med_panel, med_refs, (), settings=None)
     dn = simulate("-rank(ts_backfill(debt, 32) / ts_backfill(assets, 32))", med_panel, med_refs, (), settings=None)
     assert up["metrics"]["sharpe"] > dn["metrics"]["sharpe"]
@@ -191,8 +191,8 @@ def test_pead_drift_slow_pitclean_forwardpaying(med_panel):
 
 
 def test_delist_lottery_stable_under_edge_toggle():
-    import data_gen as _dg
-    from data_gen import generate as _gen
+    from lucid_alpha.data import data_gen as _dg
+    from lucid_alpha.data.data_gen import generate as _gen
     old = _dg.EDGE['pead']
     try:
         _dg.EDGE['pead'] = old

@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from sec_pit import SecHttpClient, facts_rows, create_schema, ingest_companyfacts, asof_facts
+from lucid_alpha.data.sec_pit import SecHttpClient, facts_rows, create_schema, ingest_companyfacts, asof_facts
 
 
 def _payload():

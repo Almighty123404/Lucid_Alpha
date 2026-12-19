@@ -11,9 +11,9 @@ external agents such as Claude Code.
                         \                 |                  /                |
                          AgentSession (persona + backend + budget + event log)  |
                                          |                                     |
-                              fastexp/agents/tools.py  <-----------------------+
+                              src/fastexp/agents/tools.py  <-----------------------+
                                          |
-        fastexpr parser · simulator.simulate · gates · TrialRegistry · run artifacts
+        lucid_alpha.engine (fastexpr · simulator.simulate) · gates · TrialRegistry · run artifacts
 ```
 
 ## Backends
@@ -169,8 +169,8 @@ applies per server process.
 
 ## Extending
 
-- **New tool:** write `t_<name>(ctx, args)` in `fastexp/agents/tools.py`,
+- **New tool:** write `t_<name>(ctx, args)` in `src/fastexp/agents/tools.py`,
   register a `Tool(...)` with a JSON schema in `TOOLS`, add a summary branch in
   `summarize_result`, and add it to the personas that should use it.
-- **New persona:** add a `Persona` in `fastexp/agents/personas.py` and an
+- **New persona:** add a `Persona` in `src/fastexp/agents/personas.py` and an
   offline playbook method `_<id>` on `OfflineBackend`.

@@ -2,11 +2,10 @@
 import os
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from data_gen import generate
-from simulator import simulate, build_reference_pool
-from selection import TrialRegistry, promotion_eligible, DSR_PROMOTE, set_scope
+from lucid_alpha.data.data_gen import generate
+from lucid_alpha.engine.simulator import simulate, build_reference_pool
+from lucid_alpha.stats.selection import TrialRegistry, promotion_eligible, DSR_PROMOTE, set_scope
 from tests.conftest import REF_EXPRS
 
 set_scope("family-reversal-grid")

@@ -5,7 +5,7 @@ wedge variance, size-variance psi, C1-C4 identity audit (hard fail).
 """
 import numpy as np
 
-from fundamentals import (
+from lucid_alpha.data.fundamentals import (
     FUND_DEFAULTS, generate_fundamentals_q, apply_equity_floor,
     check_accounting_identities,
 )

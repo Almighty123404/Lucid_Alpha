@@ -13,11 +13,10 @@ null panel vs the default panel. A healthy pipeline passes ~nothing on null.
 import os
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import selection  # noqa: E402
-from data_gen import generate  # noqa: E402
-from simulator import simulate  # noqa: E402
+from lucid_alpha.stats import selection  # noqa: E402
+from lucid_alpha.data.data_gen import generate  # noqa: E402
+from lucid_alpha.engine.simulator import simulate  # noqa: E402
 
 LIBRARY = [
     "rank(-ts_delta(close, 5))",

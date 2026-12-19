@@ -5,10 +5,10 @@ import os
 import numpy as np
 import pytest
 
-import reporting
-from reporting import (hash_expr, validate_manifest, build_run_artifact,
+from lucid_alpha import reporting
+from lucid_alpha.reporting import (hash_expr, validate_manifest, build_run_artifact,
                       compare_runs, build_series_arrays, make_run_id)
-from simulator import simulate
+from lucid_alpha.engine.simulator import simulate
 
 
 @pytest.fixture(scope="module")

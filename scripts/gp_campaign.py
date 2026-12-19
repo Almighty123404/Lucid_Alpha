@@ -12,12 +12,11 @@ import json
 import os
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from data_gen import generate, Panel
-from simulator import simulate, build_reference_pool
+from lucid_alpha.data.data_gen import generate, Panel
+from lucid_alpha.engine.simulator import simulate, build_reference_pool
 from tests.conftest import REF_EXPRS
-from gp import evolve
+from lucid_alpha.research.gp import evolve
 
 SEED_ISLANDS = [  # team-template structures with full-panel evidence
     "ts_decay_linear(ts_mean(vec_avg(nws12_afterhsz_01l), 5), 10)",
@@ -27,7 +26,7 @@ SEED_ISLANDS = [  # team-template structures with full-panel evidence
     "ts_decay_linear(-ts_zscore(returns, 21), 10)",
     "ts_delta(ebitda / sales, 32)",
 ]
-from selection import promotion_eligible, TrialRegistry, DSR_PROMOTE, set_scope
+from lucid_alpha.stats.selection import promotion_eligible, TrialRegistry, DSR_PROMOTE, set_scope
 
 CAMPAIGN_SCOPE = "gp-campaign"
 

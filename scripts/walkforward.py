@@ -13,10 +13,9 @@ import sys
 
 import numpy as np
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from data_gen import Panel, generate
-from simulator import simulate, build_reference_pool
+from lucid_alpha.data.data_gen import Panel, generate
+from lucid_alpha.engine.simulator import simulate, build_reference_pool
 
 CANDIDATES = [
     ("T1", "(ts_decay_linear(ts_mean(vec_avg(nws12_afterhsz_01l), 5), 10) + rank(ts_delta(ebitda, 63) / assets))"),
@@ -76,7 +75,7 @@ def _window_stats(rep, panel, start, end):
     120-day window needs, so half the test year printed no position. Signals
     are computed on the full (causal) panel and only the PnL is windowed.
     """
-    from simulator import _metrics_from_weights
+    from lucid_alpha.engine.simulator import _metrics_from_weights
     idx = np.where((panel.dates >= np.datetime64(start)) & (panel.dates <= np.datetime64(end)))[0]
     a, b = int(idx[0]), int(idx[-1]) + 1
     m = _metrics_from_weights(rep["_report"]["weights"], panel.fields["returns"], window=(a, b))
@@ -84,7 +83,7 @@ def _window_stats(rep, panel, start, end):
 
 
 def main():
-    from selection import set_scope
+    from lucid_alpha.stats.selection import set_scope
     set_scope("walkforward")  # scoped registry: WF trials tax only WF multiplicity
     panel = generate(seed=11, n_stocks=1000)
     train = slice_panel(panel, "2020-01-01", "2021-12-31")

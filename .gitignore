@@ -3,7 +3,7 @@ __pycache__/
 .venv/
 venv/
 # Downloaded market-data snapshots (regenerable via run.py --real)
-cache/*.pkl
+data/cache/
 cache/*.npz
 # Regenerable competition outputs (re-run run.py to reproduce)
 reports/round_*.json
@@ -15,12 +15,20 @@ reports/trials.jsonl
 reports/gp_campaign.json
 reports/runs/
 context.json
-calibration/private_records.jsonl
-calibration/unsubmitted_records.jsonl
-calibration/unsubmitted_sim_*.jsonl
-calibration/secondsim_records.jsonl
-calibration/g6_coverage.jsonl
-calibration/g7_events.jsonl
+data/calibration/private_records.jsonl
+data/calibration/unsubmitted_records.jsonl
+data/calibration/unsubmitted_sim_*.jsonl
+data/calibration/secondsim_records.jsonl
+data/calibration/g6_coverage.jsonl
+data/calibration/g7_events.jsonl
 
 # Agent session transcripts (contain raw expressions; local only)
 reports/agent_sessions/
+
+# Local environment and build artefacts
+.env
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/

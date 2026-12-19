@@ -1,7 +1,7 @@
 import numpy as np
-from data_gen import generate
-from simulator import _weights_from_signal
-from fastexpr import parse, eval_node, Env
+from lucid_alpha.data.data_gen import generate
+from lucid_alpha.engine.simulator import _weights_from_signal
+from lucid_alpha.engine.fastexpr import parse, eval_node, Env
 
 panel = generate(seed=11, n_stocks=600)
 sig = eval_node(parse('ts_decay_linear(ts_mean(vec_avg(nws12_afterhsz_01l), 5), 10)'), Env(panel))

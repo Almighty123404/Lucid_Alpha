@@ -1,7 +1,7 @@
 """Phase 4 PIT tests: revision log, ASOF semantics, leakage invariant."""
 import numpy as np
 
-from pit import build_revision_log, pit_asof, validate_pit, DUCKDB_OK
+from lucid_alpha.data.pit import build_revision_log, pit_asof, validate_pit, DUCKDB_OK
 
 rng = np.random.default_rng(0)
 DAYS = np.arange(np.datetime64("2020-01-01"), np.datetime64("2020-04-01"),
@@ -59,7 +59,7 @@ def test_report_lag_withholds_fresh_periods():
     assert bool((~np.isfinite(vals[:10])).all())
 
 def test_multi_matches_single():
-    from pit import pit_asof_multi
+    from lucid_alpha.data.pit import pit_asof_multi
     r1 = build_revision_log(PE, VQ, "sales", rng)
     r2 = build_revision_log(PE, VQ + 5.0, "assets", rng)
     out = pit_asof_multi({"sales": r1, "assets": r2}, DAYS)
@@ -72,7 +72,7 @@ def test_multi_matches_single():
 
 
 def test_revision_log_v2_gradients_and_bounds():
-    from pit import build_revision_log_v2
+    from lucid_alpha.data.pit import build_revision_log_v2
     r = __import__('numpy').random.default_rng(3)
     N, Q = 60, 8
     pe = __import__('numpy').array(['2020-01-01','2020-04-01','2020-07-01','2020-10-01','2021-01-01','2021-04-01','2021-07-01','2021-10-01'], dtype='datetime64[D]')
@@ -94,7 +94,7 @@ def test_revision_log_v2_gradients_and_bounds():
 
 
 def test_revision_log_v2_backcompat_uniform():
-    from pit import build_revision_log_v2
+    from lucid_alpha.data.pit import build_revision_log_v2
     import numpy as _np
     r = _np.random.default_rng(5)
     pe = _np.array(['2020-01-01','2020-04-01'], dtype='datetime64[D]')
@@ -104,7 +104,7 @@ def test_revision_log_v2_backcompat_uniform():
 
 
 def test_pit_rejects_unsorted_decisions_and_prefers_period_then_revision():
-    from pit import pit_asof
+    from lucid_alpha.data.pit import pit_asof
     import pytest
     with pytest.raises(ValueError, match="sorted"):
         pit_asof([], np.array(['2020-02-02', '2020-02-01'], dtype='datetime64[D]'))
@@ -120,7 +120,7 @@ def test_pit_rejects_unsorted_decisions_and_prefers_period_then_revision():
 
 
 def test_pit_connection_closed_on_query_failure():
-    import pit as _pit
+    from lucid_alpha.data import pit as _pit
     closed = []
     real_connect = _pit.duckdb.connect
     class _Boom(Exception):

@@ -2,7 +2,7 @@
 import numpy as np
 import pytest
 
-from iv_surface import (
+from lucid_alpha.models.iv_surface import (
     TENOR_DAYS, K_GRID, term_mult, regime_mult, ssvi_params,
     generate_iv_surface, assert_no_calendar_arb, assert_no_butterfly_arb,
     assert_ssvi_bounds, forward_variance, forward_vol,

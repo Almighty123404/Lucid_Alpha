@@ -11,7 +11,6 @@ import os
 import subprocess
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
@@ -43,7 +42,7 @@ def codebook_snapshot():
     """Live field inventory + coverage from a tiny panel (cheap build)."""
     try:
         import numpy as _np
-        from data_gen import generate
+        from lucid_alpha.data.data_gen import generate
         p = generate(seed=11, n_stocks=20, start="2020-01-01", end="2020-03-31")
         fields = {}
         for k, v in p.fields.items():
@@ -59,9 +58,9 @@ def codebook_snapshot():
 
 
 def main():
-    from config import (GATE_VERSION, GATE_INVARIANTS, CONFIG_VERSION,
+    from lucid_alpha.core.config import (GATE_VERSION, GATE_INVARIANTS, CONFIG_VERSION,
                         DEFAULT_SETTINGS, DEFAULT_EXECUTION)
-    from selection import DSR_PROMOTE
+    from lucid_alpha.stats.selection import DSR_PROMOTE
     ctx = {}
     ctx["generated_note"] = ("Machine-generated snapshot. Rebuild with "
                              "python scripts/build_context.py after material changes.")
@@ -75,12 +74,25 @@ def main():
                      "default_settings": DEFAULT_SETTINGS,
                      "default_execution": DEFAULT_EXECUTION,
                      "dsr_promote": DSR_PROMOTE}
-    mods = ["simulator.py", "data_gen.py", "real_data.py", "fastexpr.py",
-            "agents.py", "competition.py", "gp.py", "selection.py", "risk.py",
-            "pit.py", "kernels.py", "providers.py", "calibration.py",
-            "config.py", "run.py"]
+    mods = [
+        "src/lucid_alpha/engine/simulator.py",
+        "src/lucid_alpha/data/data_gen.py",
+        "src/lucid_alpha/data/real_data.py",
+        "src/lucid_alpha/engine/fastexpr.py",
+        "src/lucid_alpha/research/agents.py",
+        "src/lucid_alpha/research/competition.py",
+        "src/lucid_alpha/research/gp.py",
+        "src/lucid_alpha/stats/selection.py",
+        "src/lucid_alpha/models/risk.py",
+        "src/lucid_alpha/data/pit.py",
+        "src/lucid_alpha/engine/kernels.py",
+        "src/lucid_alpha/data/providers.py",
+        "src/lucid_alpha/stats/calibration.py",
+        "src/lucid_alpha/core/config.py",
+        "src/lucid_alpha/cli.py",
+    ]
     ctx["modules"] = {m: os.path.exists(os.path.join(ROOT, m)) for m in mods}
-    rr = json.load(open(os.path.join(ROOT, "risk_register.json")))
+    rr = json.load(open(os.path.join(ROOT, "docs", "risk_register.json")))
     ctx["risk_register"] = {"n_entries": len(rr["entries"]),
                             "open": [e for e in rr["entries"]
                                      if e.get("status") == "open"],
@@ -88,7 +100,7 @@ def main():
                                        if e.get("status") == "approx"],
                             "validated": [e["id"] for e in rr["entries"]
                                           if e.get("status") == "validated"]}
-    import calibration
+    from lucid_alpha.stats import calibration
     recs = calibration.load_records()
     paired = [r for r in recs if r.get("real_metrics") and r.get("predicted_metrics")]
     rows = [{"expr": (r.get("expression") or "")[:90],
@@ -118,7 +130,7 @@ def main():
                           "Turnover uses fitted slope when >=4 pts span >=30pp. "
                           "Opt-in 7th promotion criterion (tightening, gate-invariant)."),
     }
-    priv_path = os.path.join(ROOT, "calibration", "private_records.jsonl")
+    priv_path = os.path.join(ROOT, "data", "calibration", "private_records.jsonl")
     if os.path.exists(priv_path):
         priv = [json.loads(line) for line in open(priv_path) if line.strip()]
         ev = [r for r in priv if r.get("predicted_metrics") is not None]
