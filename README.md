@@ -563,7 +563,7 @@ detail, the `/api/v1/lab/*` endpoints and the JavaScript extension points are in
 The Studio page provides:
 
 - **Expression editor** — Monaco with autocomplete and hover docs for every
-  operators and every panel field (a plain editor is used if the CDN is
+  operator and every panel field (a plain editor is used if the CDN is
   unreachable), plus a server-side parse check that reports node count, fields,
   family and unit issues. Parse errors never block a run.
 - **Preset templates**, the **settings** form (dataset, execution lens, seed,
