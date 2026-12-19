@@ -67,6 +67,24 @@ def _environment():
     return {"python": platform.python_version(), "packages": pkgs}
 
 
+def run_key(expr, settings, dataset_id, mode):
+    """Content identity of a run: same expression + full settings + data + mode.
+
+    Unlike run_id (a unique folder name per execution), run_key is identical
+    for repeated executions of the same experiment, which lets batches skip
+    work already done (``fastexp batch --resume``). Settings are normalised
+    through SimulationSettings so defaults and explicit values hash the same.
+    """
+    from config import SimulationSettings
+    try:
+        full = SimulationSettings.from_dict(dict(settings or {})).to_dict()
+    except (TypeError, ValueError):  # invalid settings still get a stable key
+        full = dict(settings or {})
+    blob = json.dumps({"e": str(expr), "s": full, "d": dataset_id or "", "m": str(mode)},
+                      sort_keys=True, default=str)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
+
+
 def make_run_id(expr_hash, ts=None):
     import datetime as _dt
     ts = ts or _dt.datetime.now(_dt.timezone.utc).strftime("%Y%m%d_%H%M%S")
@@ -97,6 +115,8 @@ def _manifest(rep, expr, seed, mode, include_private, run_id):
         "created_at": _iso_now(),
         "private_data": bool(include_private),
         "status": _status(rep),
+        "run_key": run_key(expr, st, rep.get("dataset_id", ""), mode),
+        "labels": _labels(rep, include_private),
         # Everything below is needed to reproduce the run exactly; the compact
         # "settings" block above is kept unchanged for existing readers.
         "simulation_settings": dict(st),
@@ -108,6 +128,15 @@ def _manifest(rep, expr, seed, mode, include_private, run_id):
         "git_dirty": git_dirty(),
         "environment": _environment(),
     }
+
+
+def _labels(rep, include_private):
+    """Optional name/family (always) and hypothesis (private runs only)."""
+    lab = rep.get("labels") or {}
+    out = {k: str(lab[k]) for k in ("name", "family") if lab.get(k)}
+    if include_private and lab.get("hypothesis"):
+        out["hypothesis"] = str(lab["hypothesis"])
+    return out
 
 
 def _iso_now():

@@ -181,3 +181,49 @@ def test_trial_log_failure_is_reported_and_hash_only(panel, tmp_path, monkeypatc
     assert rep["trial_logged"] is True
     row = json.loads(good.read_text().splitlines()[-1])
     assert row["skeleton"].startswith("sha256:") and "close" not in row["skeleton"]
+
+
+def test_batch_labels_per_line_settings_resume_and_report(monkeypatch, panel, tmp_path, capsys):
+    import fastexp.cli as cli
+    monkeypatch.setattr(cli, "_build_panel", lambda d, s: panel)
+    src = tmp_path / "b.jsonl"
+    src.write_text("\n".join(json.dumps(r) for r in [
+        {"name": "mom", "family": "momentum", "hypothesis": "h", "expr": "rank(ts_zscore(close, 60))", "decay": 2},
+        # different window: identical expressions in the same second still share a
+        # run_id until the run-id uniqueness fix (other branch) lands
+        {"name": "mom_sub", "family": "momentum", "expr": "rank(ts_zscore(close, 120))",
+         "settings": {"neutralization": "SUBINDUSTRY"}},
+        {"name": "bad_settings", "expr": "rank(close)", "delay": 7},
+        "not an object",
+    ]) + "\n")
+    out = tmp_path / "runs"
+    args = dict(input=str(src), seed=11, dataset="synthetic", mode="fast_gate",
+                include_private=False, verbose=False, no_refs=True, output=str(out),
+                universe=None, neutralization=None, truncation=None, decay=None, resume=False)
+    cli.cmd_batch(SimpleNamespace(**args))
+    mans = {}
+    for d in os.listdir(out):
+        m = json.load(open(out / d / "manifest.json"))
+        mans[m["labels"]["name"]] = m
+    assert set(mans) == {"mom", "mom_sub", "bad_settings"}
+    assert mans["mom"]["simulation_settings"]["decay"] == 2
+    assert mans["mom_sub"]["simulation_settings"]["neutralization"] == "SUBINDUSTRY"
+    assert mans["bad_settings"]["status"] == "ERROR"
+    assert "hypothesis" not in mans["mom"]["labels"]  # hypothesis is private by default
+    assert len({m["run_key"] for m in mans.values()}) == 3
+
+    capsys.readouterr()
+    cli.cmd_batch(SimpleNamespace(**{**args, "resume": True}))
+    assert "0 runs written" in capsys.readouterr().out
+    assert len(os.listdir(out)) == 3
+
+    cli.cmd_report(SimpleNamespace(output=str(out), status=None, family="momentum", csv=None))
+    rep_out = capsys.readouterr().out
+    assert "mom_sub" in rep_out and "bad_settings" not in rep_out and "2 runs" in rep_out
+
+
+def test_server_jsonl_upload_keeps_records():
+    from fastexp.server import _parse_batch_records
+    recs = _parse_batch_records('{"expr": "x", "decay": 3, "name": "n"}\nbad\n[1]\n', "f.jsonl")
+    assert recs == [{"expr": "x", "decay": 3, "name": "n"}]
+    assert _parse_batch_records("a\nb\n", "f.txt") == [{"expression": "a"}, {"expression": "b"}]

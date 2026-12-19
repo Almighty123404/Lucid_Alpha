@@ -436,6 +436,26 @@ async def batch(req: BatchRequest):
     return _start_batch(req.expressions, req.model_dump())
 
 
+def _parse_batch_records(raw, filename=""):
+    """Batch records from an upload: .jsonl lines keep their name/family/
+    hypothesis/per-line settings (see fastexp.cli._read_batch); .txt lines
+    become {"expression": line}."""
+    if not filename.lower().endswith(".jsonl"):
+        return [{"expression": e} for e in _parse_batch_text(raw, filename)]
+    recs = []
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(rec, dict) and (rec.get("expression") or rec.get("expr")):
+            recs.append(rec)
+    return recs
+
+
 def _parse_batch_text(raw, filename=""):
     """Extract expressions from an uploaded .txt (one per line) or .jsonl file."""
     exprs = []
@@ -461,7 +481,9 @@ def _start_batch(expressions, payload):
     tmp = RUNS_DIR / f"_batch_{uuid.uuid4().hex[:8]}.jsonl"
     with open(tmp, "w", encoding="utf-8") as f:
         for i, e in enumerate(expressions):
-            f.write(json.dumps({"name": f"batch_{i}", "expression": e}) + "\n")
+            rec = dict(e) if isinstance(e, dict) else {"expression": e}
+            rec.setdefault("name", f"batch_{i}")
+            f.write(json.dumps(rec) + "\n")
     args = ["batch", "--input", str(tmp)] + _common_args(payload)
     job = JOBS.create("batch", args)
 
@@ -493,7 +515,7 @@ async def batch_upload(file: UploadFile = File(...),
     if len(data) > MAX_UPLOAD_BYTES:
         return JSONResponse(status_code=413, content={"error": f"upload exceeds {MAX_UPLOAD_BYTES} bytes"})
     raw = data.decode("utf-8", errors="replace")
-    exprs = _parse_batch_text(raw, file.filename or "")
+    exprs = _parse_batch_records(raw, file.filename or "")
     if not exprs:
         return JSONResponse(status_code=422, content={"error": "no expressions found in upload"})
     if len(exprs) > MAX_BATCH_EXPRESSIONS:

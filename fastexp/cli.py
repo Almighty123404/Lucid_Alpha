@@ -6,6 +6,7 @@ Commands:
   batch     --input alphas.jsonl [--seed 11] [--output reports/runs] [--include-private]
   compare   --run-id A --run-id B [--output reports/runs]
   audit     --run-id A
+  report    [--output reports/runs] [--status PASS] [--family F] [--csv out.csv]
 
 Machine-parseable plaintext summary by default; diagnostic detail behind --verbose.
 """
@@ -23,6 +24,9 @@ def _build_panel(dataset, seed):
         from real_data import generate_real_panel
         return generate_real_panel(seed=seed, n_stocks=200)
     return generate(seed=seed, n_stocks=1000)
+
+
+_UNSET_SETTINGS = object()
 
 
 def _settings_dict(args):
@@ -128,17 +132,35 @@ def _read_expression(args):
         return f.read().strip()
 
 
-def _reference_pool(args, panel):
+def _reference_pool(args, panel, settings=_UNSET_SETTINGS):
     """Reference alphas for the self-correlation gate (skipped with --no-refs)."""
     if getattr(args, "no_refs", False):
         return []
     from simulator import build_reference_pool
-    return build_reference_pool(panel, settings=_settings_dict(args), log_trials=False)
+    if settings is _UNSET_SETTINGS:
+        settings = _settings_dict(args)
+    return build_reference_pool(panel, settings=settings, log_trials=False)
 
 
-def _run_one(args, expr, panel, refs):
+def _run_one(args, expr, panel, refs, settings=_UNSET_SETTINGS, labels=None):
     from reporting import build_run_artifact
-    rep = simulate(expr, panel, refs, (), settings=_settings_dict(args), mode=args.mode)
+    if settings is _UNSET_SETTINGS:
+        settings = _settings_dict(args)
+    try:
+        rep = simulate(expr, panel, refs, (), settings=settings, mode=args.mode)
+    except Exception as exc:
+        # Unexpected engine failure (not an expression error): record it as an
+        # ERROR run instead of losing it, so a batch never dies on one alpha.
+        from simulator import _coerce_settings
+        try:
+            st = _coerce_settings(settings).to_dict()
+        except Exception:
+            st = dict(settings or {})
+        rep = {"expression": expr, "settings": st, "mode": args.mode,
+               "dataset_id": getattr(panel, "dataset_id", "") or "",
+               "error": f"{type(exc).__name__}: {exc}", "passed": False}
+    if labels:
+        rep["labels"] = labels
     extra = _extra(rep, expr)
     run_dir, manifest = build_run_artifact(rep, expr, seed=args.seed, mode=args.mode,
                                            include_private=args.include_private,
@@ -156,9 +178,20 @@ def cmd_simulate(args):
     _emit_result(rep, run_dir, manifest)
 
 
-def cmd_batch(args):
-    exprs = []
-    with open(args.input, encoding="utf-8") as f:
+_LINE_SETTING_KEYS = ("region", "universe", "delay", "decay", "truncation", "neutralization",
+                      "pasteurization", "nanHandling", "unitHandling")
+
+
+def _read_batch(path):
+    """Parse a batch JSONL file into candidate dicts.
+
+    Each line: {"expression"|"expr": ..., optional "name", "family",
+    "hypothesis", and optional per-line settings either nested under
+    "settings" or given as top-level keys (universe, decay, ...). Per-line
+    settings override the batch-wide CLI flags.
+    """
+    cands = []
+    with open(path, encoding="utf-8") as f:
         for lineno, line in enumerate(f, 1):
             line = line.strip()
             if not line:
@@ -168,18 +201,131 @@ def cmd_batch(args):
             except ValueError as exc:
                 print(f"BATCH: skipping line {lineno}: invalid JSON ({exc})", file=sys.stderr)
                 continue
+            if not isinstance(rec, dict):
+                print(f"BATCH: skipping line {lineno}: not a JSON object", file=sys.stderr)
+                continue
             expr = rec.get("expression") or rec.get("expr")
-            if expr:
-                exprs.append(expr)
-    # The panel and reference pool depend only on dataset/seed/settings, so
-    # build them once for the whole batch (panel build dominates run time).
-    panel = _build_panel(args.dataset, args.seed) if exprs else None
-    refs = _reference_pool(args, panel) if exprs else []
-    for expr in exprs:
-        rep, run_dir, manifest, _ = _run_one(args, expr, panel, refs)
-        print(f"RUN      : {manifest['run_id']} {manifest['status']}")
+            if not expr:
+                continue
+            st = dict(rec.get("settings") or {})
+            st.update({k: rec[k] for k in _LINE_SETTING_KEYS if k in rec})
+            labels = {k: rec[k] for k in ("name", "family", "hypothesis") if rec.get(k)}
+            cands.append({"expr": expr, "settings": st, "labels": labels, "line": lineno})
+    return cands
+
+
+def _done_keys(out_root):
+    """run_keys already present under out_root (for --resume)."""
+    keys = set()
+    if not os.path.isdir(out_root):
+        return keys
+    for d in os.listdir(out_root):
+        mp = os.path.join(out_root, d, "manifest.json")
+        try:
+            with open(mp, encoding="utf-8") as f:
+                m = json.load(f)
+        except (OSError, ValueError):
+            continue
+        # PASS/FAIL/ERROR are deterministic for a fixed code revision; a
+        # half-written folder has no usable manifest and is simply re-run.
+        if m.get("run_key") and m.get("status") in ("PASS", "FAIL", "ERROR", "BLOCKED"):
+            keys.add(m["run_key"])
+    return keys
+
+
+def cmd_batch(args):
+    from reporting import run_key
+    cands = _read_batch(args.input)
+    if not cands:
+        print(f"BATCH: 0 runs written to {args.output}")
+        return
+    # The panel depends only on dataset/seed, so build it once for the whole
+    # batch (panel build dominates run time). Reference pools depend on the
+    # settings, so they are cached per distinct settings.
+    panel = _build_panel(args.dataset, args.seed)
+    base = _settings_dict(args) or {}
+    done = _done_keys(args.output) if getattr(args, "resume", False) else set()
+    refs_cache = {}
+    written = skipped = 0
+    for c in cands:
+        settings = {**base, **c["settings"]} or None
+        key = run_key(c["expr"], settings, getattr(panel, "dataset_id", ""), args.mode)
+        if key in done:
+            skipped += 1
+            print(f"SKIP     : line {c['line']} already done (run_key {key})")
+            continue
+        try:
+            ref_key = json.dumps(settings or {}, sort_keys=True, default=str)
+            if ref_key not in refs_cache:
+                refs_cache[ref_key] = _reference_pool(args, panel, settings)
+            refs = refs_cache[ref_key]
+        except Exception as exc:  # invalid per-line settings, for example
+            print(f"BATCH: line {c['line']}: reference pool failed ({exc}); running without refs",
+                  file=sys.stderr)
+            refs = []
+        rep, run_dir, manifest, _ = _run_one(args, c["expr"], panel, refs,
+                                             settings=settings, labels=c["labels"])
+        done.add(key)
+        written += 1
+        name = c["labels"].get("name", "")
+        print(f"RUN      : {manifest['run_id']} {manifest['status']} {name}".rstrip())
         _emit_result(rep, run_dir, manifest)
-    print(f"BATCH: {len(exprs)} runs written to {args.output}")
+    msg = f"BATCH: {written} runs written to {args.output}"
+    if skipped:
+        msg += f" ({skipped} skipped as already done)"
+    print(msg)
+
+
+def cmd_report(args):
+    """One table over every run under --output (like alpha_lab --report)."""
+    rows = []
+    root = args.output
+    for d in sorted(os.listdir(root)) if os.path.isdir(root) else []:
+        run_dir = os.path.join(root, d)
+        try:
+            with open(os.path.join(run_dir, "manifest.json"), encoding="utf-8") as f:
+                m = json.load(f)
+            with open(os.path.join(run_dir, "summary.json"), encoding="utf-8") as f:
+                s = json.load(f)
+        except (OSError, ValueError):
+            continue
+        met = s.get("metrics", {}) or {}
+        crit = s.get("criteria", {}) or {}
+        st = m.get("simulation_settings") or m.get("settings") or {}
+        fails = [k for k, v in crit.items() if not v.get("pass")]
+        if m.get("unevaluated_gates"):
+            fails += [f"{g}?" for g in m["unevaluated_gates"]]
+        rows.append({
+            "run_id": m.get("run_id", d), "status": m.get("status", ""),
+            "name": (m.get("labels") or {}).get("name", ""),
+            "family": (m.get("labels") or {}).get("family", ""),
+            "universe": st.get("universe", ""), "decay": st.get("decay", ""),
+            "neutralization": st.get("neutralization", ""), "mode": m.get("mode", ""),
+            "sharpe": met.get("sharpe"), "fitness": met.get("fitness"),
+            "turnover_pct": met.get("turnover_pct"), "fails": ",".join(fails),
+        })
+    if args.status:
+        rows = [r for r in rows if r["status"] == args.status.upper()]
+    if args.family:
+        rows = [r for r in rows if r["family"] == args.family]
+    rows.sort(key=lambda r: (r["family"], -(r["fitness"] if isinstance(r["fitness"], (int, float)) else -1e9)))
+    cols = ["run_id", "status", "family", "name", "universe", "decay", "neutralization",
+            "sharpe", "fitness", "turnover_pct", "fails"]
+    widths = {c: max([len(c)] + [len("" if r[c] is None else str(r[c])) for r in rows]) for c in cols}
+    print("  ".join(c.ljust(widths[c]) for c in cols))
+    for r in rows:
+        print("  ".join(("" if r[c] is None else str(r[c])).ljust(widths[c]) for c in cols))
+    counts = {}
+    for r in rows:
+        counts[r["status"]] = counts.get(r["status"], 0) + 1
+    print(f"\n{len(rows)} runs: " + ", ".join(f"{v} {k}" for k, v in sorted(counts.items())))
+    if args.csv:
+        import csv
+        with open(args.csv, "w", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=list(rows[0].keys()) if rows else cols)
+            w.writeheader()
+            w.writerows(rows)
+        print(f"CSV      : {args.csv}")
 
 
 def cmd_compare(args):
@@ -249,6 +395,15 @@ def main(argv=None):
     b.add_argument("--no-refs", action="store_true",
                    help="skip the reference pool (self-correlation gate is then NOT EVALUATED)")
 
+    b.add_argument("--resume", action="store_true",
+                   help="skip lines whose run_key already has a finished run under --output")
+
+    r = sub.add_parser("report")
+    r.add_argument("--output", default="reports/runs")
+    r.add_argument("--status", default=None, help="only PASS / FAIL / ERROR runs")
+    r.add_argument("--family", default=None)
+    r.add_argument("--csv", default=None, help="also write the table to this CSV path")
+
     c = sub.add_parser("compare")
     c.add_argument("--run-id", required=True)
     c.add_argument("--run-id-b", required=True)
@@ -260,7 +415,7 @@ def main(argv=None):
 
     args = p.parse_args(argv)
     {"simulate": cmd_simulate, "batch": cmd_batch,
-     "compare": cmd_compare, "audit": cmd_audit}[args.cmd](args)
+     "compare": cmd_compare, "audit": cmd_audit, "report": cmd_report}[args.cmd](args)
 
 
 if __name__ == "__main__":
