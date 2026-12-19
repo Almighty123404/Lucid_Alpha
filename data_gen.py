@@ -106,6 +106,9 @@ class Panel:
     knowledge_ts: dict = field(default_factory=dict)
     period_end: dict = field(default_factory=dict)
     report_lag_days: dict = field(default_factory=dict)
+    # Human-readable caveats carried into every simulate() report (audit
+    # P0-4/P0-5): what this panel can and cannot be evidence of.
+    data_caveats: list = field(default_factory=list)
 
 
 def validate_panel_provenance(panel, require=False):
@@ -234,7 +237,20 @@ def _blackout_masks(rng, T, N, day_prob, min_cov, max_dur):
     return blackout
 
 
-def generate(seed=7, n_stocks=1000, start='2020-01-01', end='2022-12-31'):
+SYNTHETIC_CAVEAT = ("SYNTHETIC panel: EDGE coefficients and dated regimes were tuned with "
+                    "knowledge of specific alphas, so a pass here is a plumbing check, not "
+                    "evidence of a real edge (audit P0-4). Measure false positives with "
+                    "generate(edge_scale=0.0).")
+NULL_CAVEAT = ("NULL synthetic panel (edge_scale=0): no planted edge exists; every gate "
+               "pass is a false positive.")
+
+
+def generate(seed=7, n_stocks=1000, start='2020-01-01', end='2022-12-31', edge_scale=1.0):
+    """Seeded synthetic panel. edge_scale multiplies every planted EDGE leg
+    (1.0 = calibrated default, 0.0 = NULL panel: returns are pure
+    base-process noise, used to measure the pipeline's false-positive rate).
+    The RNG stream is identical for every edge_scale, so a null panel is the
+    exact same market minus the edges."""
     if not isinstance(n_stocks, (int, np.integer)) or n_stocks < 2:
         raise ValueError("n_stocks must be an integer >= 2")
     start_d, end_d = np.datetime64(start, 'D'), np.datetime64(end, 'D')
@@ -319,8 +335,14 @@ def generate(seed=7, n_stocks=1000, start='2020-01-01', end='2022-12-31'):
     rev5 = np.nan_to_num(_cs_z(_roll_mean(base, 5)), nan=0.0)
     mom120 = np.nan_to_num(_cs_z(_roll_mean(base, 120)), nan=0.0)
     rv20 = _roll_std(base, 20)
-    med_rv = np.nanmedian(rv20, axis=0)
-    rv20 = np.where(np.isfinite(rv20), rv20, med_rv)
+    # Warm-up fill (audit P2): expanding std of data seen so far, not the
+    # full-sample median (which leaked future vol into early rows).
+    for _t in range(min(19, T)):
+        if np.isfinite(rv20[_t]).all():
+            continue
+        _w = base[:_t + 1]
+        rv20[_t] = _w.std(axis=0) if _t >= 1 else np.abs(base[0])
+    rv20 = np.where(np.isfinite(rv20) & (rv20 > 0), rv20, SIG_BAR)
     lowvol_z = np.nan_to_num(_cs_z(rv20), nan=0.0)
 
     margin = rng.beta(3.0, 12.0, N) * 0.35
@@ -494,7 +516,7 @@ def generate(seed=7, n_stocks=1000, start='2020-01-01', end='2022-12-31'):
             + EDGE['cfo'] * _cfy * liqf
             + EDGE['goodwill'] * _gw * liqf
             + EDGE['fmom'] * fmom_z
-            + EDGE['pead'] * pead_z) * regime
+            + EDGE['pead'] * pead_z) * regime * float(edge_scale)
 
     r = base + edge
     # (12) microstructure noise: bid-ask bounce proxy, scaled by name idio.
@@ -620,11 +642,20 @@ def generate(seed=7, n_stocks=1000, start='2020-01-01', end='2022-12-31'):
             who = _rng_del.choice(N, size=min(n_delist, N), replace=False)
             for j in sorted(who.tolist()):
                 dday = int(_rng_del.integers(63, T))
-                for arr in (close, open_, high, low, volume):
+                for arr in (close, open_, high, low, volume, dollar_vol, cap):
                     arr[dday:, j] = np.nan
                 r[dday, j] = -0.5
                 if dday + 1 < T:
                     r[dday + 1:, j] = 0.0
+            # Audit P1-3: liquidity/size of a delisted name must die with it.
+            # dollar_vol and cap were computed before this block, so adv20
+            # stayed finite forever and dead names kept top-N universe slots.
+            # Trailing means drop NaN days, so adv20 still decays to NaN only
+            # once the whole window is post-delist; mask from the delist day.
+            adv20 = _roll_mean(dollar_vol, 20)
+            for j in who.tolist():
+                _dead = ~np.isfinite(close[:, j])
+                adv20[_dead, j] = np.nan
     # Codebook extension (Brain reference mapping): every new field below is
     # either (a) an accounting identity over already-PIT-served parents, so it
     # inherits knowledge timing for free, or (b) a documented synthetic proxy
@@ -634,6 +665,7 @@ def generate(seed=7, n_stocks=1000, start='2020-01-01', end='2022-12-31'):
     vwap = np.where(_fin, (high + low + close) / 3.0, np.nan)
     shares_out_f = np.where(_fin, shares_out[None, :], np.nan)
     adv60 = _roll_mean(dollar_vol, 60)
+    adv60 = np.where(_fin, adv60, np.nan)
     _gm = rng.uniform(0.25, 0.6, N)[None, :]
     cogs = sales * (1.0 - _gm)
     gross_profit = sales - cogs
@@ -815,6 +847,7 @@ def generate(seed=7, n_stocks=1000, start='2020-01-01', end='2022-12-31'):
                   groups=groups, subuniverse=subuniverse,
                   dataset_id=fingerprint_panel(dates, fields, vector_fields,
                                                 seed=seed, n_stocks=N,
+                                                **({} if float(edge_scale) == 1.0 else {'edge_scale': float(edge_scale)}),
                                                 start=str(start), end=str(end),
                                                 groups=groups, subuniverse=subuniverse),
                   knowledge_ts={'sales': _skn, 'assets': _akn,
@@ -823,7 +856,8 @@ def generate(seed=7, n_stocks=1000, start='2020-01-01', end='2022-12-31'):
                   period_end={'sales': _spe, 'assets': _ape, 'debt': _dpe,
                               'cashflow_op': _cpe, 'goodwill': _gwpe},
                   report_lag_days={'sales': 0, 'assets': 0,
-                                   'debt': 0, 'cashflow_op': 0, 'goodwill': 0})
+                                   'debt': 0, 'cashflow_op': 0, 'goodwill': 0},
+                  data_caveats=[NULL_CAVEAT if float(edge_scale) == 0.0 else SYNTHETIC_CAVEAT])
     validate_panel(panel)
     return panel
 # Field staleness (institutional data-integrity note, Phase 2): daily =
