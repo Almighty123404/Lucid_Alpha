@@ -47,10 +47,26 @@ def big_panel():
     return generate(seed=11, n_stocks=1000, start="2020-01-01", end="2022-12-31")
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _isolate_trials_session(tmp_path_factory):
+    # Invariant-2 hygiene: tests must never pollute reports/trials.jsonl.
+    # Session-scoped and autouse so it is active BEFORE the session fixtures
+    # above (reference pools log trials); the env var reaches subprocesses.
+    path = str(tmp_path_factory.mktemp("trials") / "trials.jsonl")
+    old, old_env = selection.TRIALS_PATH, os.environ.get("LUCID_TRIALS_PATH")
+    selection.TRIALS_PATH = path
+    os.environ["LUCID_TRIALS_PATH"] = path
+    yield
+    selection.TRIALS_PATH = old
+    if old_env is None:
+        os.environ.pop("LUCID_TRIALS_PATH", None)
+    else:
+        os.environ["LUCID_TRIALS_PATH"] = old_env
+
+
 @pytest.fixture(autouse=True)
 def _isolate_trials(tmp_path_factory):
-    # Invariant-2 hygiene: tests must never pollute reports/trials.jsonl.
-    # Each test session logs to a temp file instead.
+    # Per-test isolation on top of the session redirect.
     path = str(tmp_path_factory.mktemp("trials") / "trials.jsonl")
     old = selection.TRIALS_PATH
     selection.TRIALS_PATH = path

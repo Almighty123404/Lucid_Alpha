@@ -165,3 +165,19 @@ def test_manifest_records_full_settings(panel, tmp_path):
         assert set(m["simulation_settings"]) >= {"delay", "decay", "region", "nanHandling"}
     assert mans[0]["simulation_settings"]["decay"] == 0
     assert mans[1]["simulation_settings"]["decay"] == 10
+
+
+def test_trial_log_failure_is_reported_and_hash_only(panel, tmp_path, monkeypatch):
+    import selection
+    bad = tmp_path / "is_a_dir"
+    bad.mkdir()
+    monkeypatch.setattr(selection, "TRIALS_PATH", str(bad))
+    rep = simulate("rank(close)", panel)
+    assert rep["trial_logged"] is False and rep.get("trial_log_error")
+
+    good = tmp_path / "trials.jsonl"
+    monkeypatch.setattr(selection, "TRIALS_PATH", str(good))
+    rep = simulate("rank(close)", panel)
+    assert rep["trial_logged"] is True
+    row = json.loads(good.read_text().splitlines()[-1])
+    assert row["skeleton"].startswith("sha256:") and "close" not in row["skeleton"]

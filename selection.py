@@ -23,8 +23,10 @@ from itertools import combinations
 
 import numpy as np
 
-TRIALS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                           'reports', 'trials.jsonl')
+# LUCID_TRIALS_PATH overrides the location; being an environment variable it
+# also reaches CLI subprocesses (Studio jobs, tests).
+TRIALS_PATH = os.environ.get("LUCID_TRIALS_PATH") or os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), 'reports', 'trials.jsonl')
 AUTO_LOG = True  # simulate() logs every trial; tests set False or redirect
 SCOPE = "default"  # research-question namespace for N_trials multiplicity.
 _LOG = logging.getLogger(__name__)

@@ -17,7 +17,10 @@ from fastexpr import parse, parse_program, eval_node, eval_program, Env, WQError
 from config import (SimulationSettings, ExecutionSettings, DEFAULT_SETTINGS, DEFAULT_EXECUTION, CUTOFFS as _CFG_CUTOFFS,
                     get_cutoff, subuniverse_cutoff, UNIVERSES)
 
-warnings.filterwarnings('ignore')
+# NaN-heavy panels make NumPy emit RuntimeWarnings ("Mean of empty slice",
+# divide-by-zero) by design. Silence only those; a blanket filter at import
+# hid every warning in the whole process (deprecations included).
+warnings.filterwarnings('ignore', category=RuntimeWarning)
 
 # Legacy float map kept for `from simulator import CUTOFFS` consumers.
 CUTOFFS = {k: v["value"] for k, v in _CFG_CUTOFFS.items()
@@ -623,6 +626,29 @@ def _rolling_self_corr(pnl, rpnl, window_years=2, annualization=252.0):
     return _safe_corr(a[1:], b[1:]), len(a)
 
 
+def _log_trial(rep, expr_str, st, sharpe, fitness, passed):
+    """Append this trial to the lineage registry (backs N_trials / DSR).
+
+    Stores the expression's SHA-256, never its text (public artifacts are
+    hash-only). A failed write is recorded on the report instead of being
+    swallowed, because promotion silently depends on this log.
+    """
+    import hashlib
+    import selection as _sel
+    if not _sel.AUTO_LOG:
+        return
+    try:
+        ok = _sel.TrialRegistry().log(
+            "sha256:" + hashlib.sha256(str(expr_str).encode("utf-8")).hexdigest(),
+            rep['dataset_id'], st.to_dict(), sharpe, fitness, passed)
+    except Exception as exc:
+        ok = False
+        rep['trial_log_error'] = f"{type(exc).__name__}: {exc}"
+    rep['trial_logged'] = bool(ok)
+    if not ok and 'trial_log_error' not in rep:
+        rep['trial_log_error'] = "trial registry write failed (see log)"
+
+
 # ---------------------------------------------------------------- entry point
 def simulate(expr_str, panel, refs=(), own_refs=(), settings=None, cutoffs=None,
              mode="fast_gate", exec_settings=None):
@@ -658,13 +684,7 @@ def simulate(expr_str, panel, refs=(), own_refs=(), settings=None, cutoffs=None,
         # Errored trials still count toward N_trials (excluding them would
         # understate N and inflate DSR — the documented abuse mode).
         if rep['dataset_id']:
-            try:
-                import selection as _sel
-                if _sel.AUTO_LOG:
-                    rep['trial_logged'] = bool(_sel.TrialRegistry().log(
-                        expr_str[:120], rep['dataset_id'], st.to_dict(), 0.0, 0.0, False))
-            except Exception:
-                pass
+            _log_trial(rep, expr_str, st, 0.0, 0.0, False)
         return rep
 
     R = panel.fields['returns']
@@ -804,13 +824,7 @@ def simulate(expr_str, panel, refs=(), own_refs=(), settings=None, cutoffs=None,
     # (error trials were already logged above; log here exactly once).
     dsid = rep['dataset_id']
     if dsid and not rep['trial_logged']:
-        try:
-            import selection as _sel
-            if _sel.AUTO_LOG:
-                rep['trial_logged'] = bool(_sel.TrialRegistry().log(
-                    expr_str[:120], dsid, st.to_dict(), m['sharpe'], m['fitness'], rep['passed']))
-        except Exception:
-            pass
+        _log_trial(rep, expr_str, st, m['sharpe'], m['fitness'], rep['passed'])
     # Phase 2 dual-mode: High-Fidelity lens shares the Fast-Gate front-end
     # (same Wd order intent) and adds fills + impact + spread diagnostics.
     # Diagnostic-only: criteria/gates above are untouched in both modes.
@@ -831,8 +845,8 @@ def simulate(expr_str, panel, refs=(), own_refs=(), settings=None, cutoffs=None,
         rr['cond_hist_es_latest'] = float(_cond['hist_es'][_ok][-1]) if _ok.any() else float('nan')
         rr['exceedance'] = _risk.exceedance_backtest(m['pnl'], _cond['hist_var'])
         rep['risk'] = rr
-    except Exception:
-        pass
+    except Exception as exc:  # diagnostic-only lens: never fails the run
+        rep['risk_error'] = f"{type(exc).__name__}: {exc}"
     return rep
 
 
