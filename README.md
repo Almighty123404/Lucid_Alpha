@@ -556,13 +556,13 @@ python -m fastexp.server --port 9000
 The studio is a full lab website covering every stage of the pipeline: Studio,
 Runs and run pages, Compare, Agents, Competition, GP and walk-forward,
 Selection controls, Calibration, Model risk, Gates and settings, Data and
-fields, and an Operators reference for all 70 evaluator functions. Page-by-page
+fields, and an Operators reference for every function the evaluator supports. Page-by-page
 detail, the `/api/v1/lab/*` endpoints and the JavaScript extension points are in
 [`fastexp/web/README.md`](fastexp/web/README.md).
 
 The Studio page provides:
 
-- **Expression editor** — Monaco with autocomplete and hover docs for all 70
+- **Expression editor** — Monaco with autocomplete and hover docs for every
   operators and every panel field (a plain editor is used if the CDN is
   unreachable), plus a server-side parse check that reports node count, fields,
   family and unit issues. Parse errors never block a run.

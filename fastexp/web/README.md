@@ -8,7 +8,7 @@ FastAPI app in `fastexp/server.py`.
 
 | Route | What it shows | Backed by |
 |---|---|---|
-| `#/studio` | Expression editor (Monaco with all 70 operators; plain editor if the CDN is unreachable), server-side parse check, settings, batch upload, pipeline strip, gate ledger, live console | `/api/v1/simulate`, `/batch`, `/batch/upload`, `/ws/logs/{job}`, `/lab/parse` |
+| `#/studio` | Expression editor (Monaco with autocomplete for every engine operator; plain editor if the CDN is unreachable), server-side parse check, settings, batch upload, pipeline strip, gate ledger, live console | `/api/v1/simulate`, `/batch`, `/batch/upload`, `/ws/logs/{job}`, `/lab/parse` |
 | `#/runs`, `#/runs/<id>` | Run catalog; per-run gate ledger, metrics, cumulative PnL, drawdown, exposure, yearly and IS/TEST/OS, risk lens, High-Fidelity block, provenance, artifact audit, file list | `/api/v1/runs`, `/lab/runs/{id}`, `/lab/runs/{id}/series` |
 | `#/compare?a=&b=` | Two runs: overlaid PnL, both ledgers, metric deltas | `/lab/compare` |
 | `#/agents` | Agent console (personas, goal, live event timeline, follow-ups) and the competition's research teams | `/api/v1/agents/*` (agent layer), `/lab/teams` |

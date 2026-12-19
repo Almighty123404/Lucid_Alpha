@@ -55,7 +55,7 @@
     const tplRow = h("div", { class: "templates", "aria-label": "Templates" });
     const editorSheet = h("section", { class: "sheet" },
       h("div", { class: "sheet-head" }, h("div", null, h("h2", { text: "Expression" }), h("p", { text: "Multi-statement scripts work too: a = ts_mean(returns, 20); rank(a)" })),
-        h("button", { class: "btn quiet", onclick: () => Lab.go("#/operators"), text: "All 70 operators" })),
+        h("button", { class: "btn quiet", onclick: () => Lab.go("#/operators"), text: "Operator reference" })),
       tplRow, h("div", { class: "editor-wrap" }, editorHost, fallback), lint);
     left.appendChild(editorSheet);
 
@@ -152,14 +152,15 @@
       verdictBox.innerHTML = "";
       const run = state.lastRun;
       verdictBox.appendChild(h("div", { class: "sheet-head" }, h("div", null, h("h2", { text: "Gate ledger" }),
-        h("p", { text: run ? "Latest run from this session. Each mark sits on its gate's scale; dashed lines are the frozen thresholds." : "Run an expression to see where it lands against each frozen threshold." })),
+        h("p", { text: run ? `Latest run, scored on the ${windowText(run.manifest)}. Each mark sits on its gate's scale; dashed lines are the frozen thresholds.` : "Run an expression to see where it lands against each frozen threshold." })),
         run ? h("a", { class: "btn small", href: `#/runs/${run.run_id}`, text: "Open full run" }) : null));
       if (!run) { verdictBox.appendChild(Lab.gateLedger(null)); return; }
+      const un = unevaluated(run.manifest); if (un) verdictBox.appendChild(un);
       verdictBox.appendChild(Lab.gateLedger(run.gates, { verdict: run.manifest.status, animate: run.fresh }));
       run.fresh = false;
       const m = run.summary.metrics || {}, x = run.summary.extra || {};
       verdictBox.appendChild(h("div", { class: "stats", style: { marginTop: "14px" } },
-        stat("Returns", fmt.pct(m.returns_pct)), stat("Max drawdown", fmt.pct(m.drawdown_pct)), stat("Margin", fmt.n(m.margin_bps, 1) + " bps"),
+        stat("In-sample returns", fmt.pct(m.returns_pct)), stat("In-sample drawdown", fmt.pct(m.drawdown_pct)), stat("Margin", fmt.n(m.margin_bps, 1) + " bps"),
         stat("Deflated Sharpe", x.dsr !== undefined ? fmt.n(x.dsr, 2) : "–", x.n_trials ? `${x.n_trials} trials logged` : "no lineage yet"),
         stat("Expected-real Sharpe", fmt.n(x.expected_real_sharpe), "after calibration bias")));
       verdictBox.appendChild(h("div", { class: "btn-row", style: { marginTop: "12px" } },
@@ -332,8 +333,8 @@
         h("button", { class: "btn", onclick: () => Lab.askAgent({ persona: "auditor", goal: "Audit this run: explain which gates failed, why, and whether the evidence survives the selection controls.", context: { run_id: runId } }), text: "Ask an agent to audit it" })]));
 
     root.appendChild(h("div", { class: "grid-2" },
-      h("section", { class: "sheet" }, h("div", { class: "sheet-head" }, h("h2", { text: "Promotion gates" })), Lab.gateLedger(d.gates, { verdict: man.status, animate: true })),
-      h("section", { class: "sheet" }, h("div", { class: "sheet-head" }, h("h2", { text: "Headline numbers" })),
+      h("section", { class: "sheet" }, h("div", { class: "sheet-head" }, h("div", null, h("h2", { text: "Promotion gates" }), h("p", { text: "Scored on the " + windowText(man) + "." }))), unevaluated(man), Lab.gateLedger(d.gates, { verdict: man.status, animate: true })),
+      h("section", { class: "sheet" }, h("div", { class: "sheet-head" }, h("div", null, h("h2", { text: "Headline numbers" }), h("p", { text: "In-sample, the same " + windowText(man) + " the gates use. Full-sample results are in the period and yearly tables below." }))),
         h("div", { class: "stats" },
           Object.keys(m).map((k) => stat(fmt.label(k), fmt.metric(k, m[k])))),
         h("div", { class: "stats", style: { marginTop: "12px" } },
@@ -346,7 +347,7 @@
     const eq = s.equity || {};
     const eqSeries = [{ name: "Raw PnL", values: eq.raw_equity, color: C.s1 }, { name: "After linear costs", values: eq.cost_equity, color: C.s2 }];
     Object.keys(eq).filter((k) => /equity/.test(k) && !["raw_equity", "cost_equity"].includes(k)).forEach((k) => eqSeries.push({ name: fmt.label(k), values: eq[k], color: C.s3 }));
-    root.appendChild(h("section", { class: "sheet" }, h("div", { class: "sheet-head" }, h("div", null, h("h2", { text: "Cumulative PnL" }), h("p", { text: "Fraction of invested book (book / 2). The cost line is a reporting lens; it never feeds a gate." }))),
+    root.appendChild(h("section", { class: "sheet" }, h("div", { class: "sheet-head" }, h("div", null, h("h2", { text: "Cumulative PnL" }), h("p", { text: `Full sample, as a fraction of invested book (book / 2). Gates only see the ${windowText(man)}. The cost line is a reporting lens; it never feeds a gate.` }))),
       Lab.lineChart({ x: eq.date, series: eqSeries, yFormat: (v) => fmt.n(v * 100, 1) + "%", label: "Cumulative PnL" })));
 
     const dd = s.drawdown || {}, ex = s.exposures || {};
@@ -403,6 +404,16 @@
     return (eq || []).map((v) => { if (typeof v !== "number") return null; peak = Math.max(peak, v); return (v - peak) * 100; });
   }
   function lastNum(a) { for (let i = (a || []).length - 1; i >= 0; i--) if (typeof a[i] === "number") return a[i]; return null; }
+  function windowText(man) {
+    const g = man && man.gate_window;
+    return g ? `${g.period} window, ${g.start} to ${g.end} (${g.n_days} days)` : "the gate window";
+  }
+  Lab.windowText = windowText;
+  function unevaluated(man) {
+    const u = (man && man.unevaluated_gates) || [];
+    return u.length ? h("p", { class: "notice small", text: "Not evaluated for this run: " + u.map(fmt.label).join(", ") + ". Treat the verdict as provisional." }) : null;
+  }
+  Lab.unevaluated = unevaluated;
   function kv(k, v) { return [h("dt", { text: k }), h("dd", null, v)]; }
 
   function riskTable(r) {
@@ -441,7 +452,7 @@
     root.appendChild(h("div", { class: "grid-2" },
       h("section", { class: "sheet" }, h("div", { class: "sheet-head" }, h("h2", { text: "Run A gates" }), Lab.status(c.a.manifest.status)), Lab.gateLedger(c.a.gates)),
       h("section", { class: "sheet" }, h("div", { class: "sheet-head" }, h("h2", { text: "Run B gates" }), Lab.status(c.b.manifest.status)), Lab.gateLedger(c.b.gates))));
-    root.appendChild(h("section", { class: "sheet" }, h("div", { class: "sheet-head" }, h("h2", { text: "Metrics" })),
+    root.appendChild(h("section", { class: "sheet" }, h("div", { class: "sheet-head" }, h("div", null, h("h2", { text: "Metrics" }), h("p", { text: `In-sample. Run A: ${windowText(c.a.manifest)}. Run B: ${windowText(c.b.manifest)}.` }))),
       h("div", { class: "table-wrap" }, h("table", null, h("thead", null, h("tr", null, ["Metric", "Run A", "Run B", "A minus B"].map((t, i) => h("th", { class: i ? "num" : "", text: t })))),
         h("tbody", null, c.rows.map((row) => h("tr", null, h("td", { text: fmt.label(row.metric) }), h("td", { class: "num", text: fmt.metric(row.metric, row.a) }), h("td", { class: "num", text: fmt.metric(row.metric, row.b) }),
           h("td", { class: "num", text: row.delta === null ? "–" : fmt.signed(row.delta, 2) }))))))));
@@ -518,7 +529,7 @@
       h("div", { class: "split-row" }, h("h3", { text: t.team }), Lab.status(rep.error ? "ERROR" : t.passed ? (promo.eligible ? "PASS" : "BLOCKED") : "FAIL")),
       h("code", { class: "expr", text: t.final_expression }),
       rep.error ? h("p", { class: "neg small", text: rep.error }) :
-        h("div", { class: "stats", style: { marginTop: "10px" } }, stat("Sharpe", fmt.n(m.sharpe)), stat("Fitness", fmt.n(m.fitness)), stat("Turnover", fmt.pct(m.turnover_pct, 1)), stat("DSR", info.dsr !== undefined ? fmt.n(info.dsr) : "–", info.n_trials ? `N = ${info.n_trials}` : null)),
+        h("div", { class: "stats", style: { marginTop: "10px" } }, stat("IS Sharpe", fmt.n(m.sharpe)), stat("IS fitness", fmt.n(m.fitness)), stat("IS turnover", fmt.pct(m.turnover_pct, 1)), stat("DSR", info.dsr !== undefined ? fmt.n(info.dsr) : "–", info.n_trials ? `N = ${info.n_trials}` : null)),
       failed.length ? h("p", { class: "small", style: { margin: "10px 0 0" } }, h("b", { text: "Failed gates: " }), failed.map(fmt.label).join(", ")) : null,
       (info.reasons || []).length ? h("details", { class: "small", style: { marginTop: "8px" } }, h("summary", { style: { cursor: "pointer", color: "var(--cobalt)" }, text: "Why it wasn't promoted" }), h("ul", { class: "reasons" }, info.reasons.map((x) => h("li", { text: x })))) : null,
       h("p", { class: "faint small", style: { margin: "8px 0 0" }, text: `Stability ${fmt.n(t.stability, 2)}, complexity ${t.complexity} nodes, ${(t.rescue_pool || []).length} in the near-miss rescue pool` }),
