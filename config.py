@@ -88,6 +88,16 @@ CUTOFFS = {
     # reported as transition info (see simulate() self_corr_2y fields).
     "self_corr_window_years": {"value": 4, "provenance": APPROX + " — S1 4Y window; was 2Y (Khdeng/jglazar 2023 notes, superseded)"},
     "book_size": {"value": 1.0, "provenance": SOURCED},
+    # BRAIN submission-check DIAGNOSTICS (reported in rep['brain_checks'],
+    # never part of `passed`; gate invariance untouched). Names mirror the
+    # BRAIN check codes seen in the user's lab log. Thresholds are APPROX
+    # placeholders: calibrate them from real check output (results/lab.jsonl)
+    # via cutoffs overrides before relying on them. None = report only.
+    "brain_2y_sharpe_min": {"value": 1.25, "provenance": APPROX + " — LOW_2Y_SHARPE, assumed = sharpe_min"},
+    "brain_ladder_sharpe_min": {"value": 1.25, "provenance": APPROX + " — IS_LADDER_SHARPE, assumed = sharpe_min per rung"},
+    "brain_returns_min_pct": {"value": None, "provenance": APPROX + " — LOW_RETURNS threshold unknown: report only"},
+    "brain_robust_universe_frac": {"value": 1.0 / 3.0, "provenance": APPROX + " — robust universe = most liquid third of tradable names"},
+    "brain_robust_returns_min_pct": {"value": None, "provenance": APPROX + " — LOW_ROBUST_UNIVERSE_RETURNS threshold unknown: report only"},
 }
 
 # Universe tiers as liquidity-ranked slices (Sec 2.1).
@@ -213,7 +223,8 @@ def get_cutoff(name, overrides=None):
     ov = (overrides or {}).get(name, None)
     if ov is not None:
         return float(ov)
-    return float(CUTOFFS[name]["value"])
+    v = CUTOFFS[name]["value"]
+    return None if v is None else float(v)
 
 
 def subuniverse_cutoff(sub_size, alpha_size=None, alpha_sharpe=None,
