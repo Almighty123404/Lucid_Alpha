@@ -37,7 +37,11 @@ def main():
     gens = int(sys.argv[2]) if len(sys.argv) > 2 else 3
     seed = int(sys.argv[3]) if len(sys.argv) > 3 else 7
     # Scoped registry: campaign trials count toward campaign multiplicity only.
-    set_scope(CAMPAIGN_SCOPE)
+    # Audit P0-2: one scope PER CAMPAIGN RUN, and promotion counts every trial
+    # in it (train slice + holdout + full panel), not just full-panel rows.
+    import time as _time
+    campaign_scope = f"{CAMPAIGN_SCOPE}:{seed}:{int(_time.time())}"
+    set_scope(campaign_scope)
     print(f"SEARCH panel: seed={seed} n=200 (validation: seed=11 n=1000)", flush=True)
     search = generate(seed=seed, n_stocks=200, start="2020-01-01", end="2022-12-31")
     import numpy as _np
@@ -90,7 +94,7 @@ def main():
             continue
         m = rep["metrics"]
         elig, promo = promotion_eligible(rep, TrialRegistry(), DSR_PROMOTE,
-                                           CAMPAIGN_SCOPE)
+                                           campaign_scope, multiplicity="scope")
         print(f"FULL {expr[:70]}: S={m['sharpe']:.2f} F={m['fitness']:.2f} "
               f"pass={rep['passed']} dsr={promo.get('dsr')} eligible={elig}", flush=True)
         if elig:
