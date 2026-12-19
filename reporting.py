@@ -174,10 +174,19 @@ def _cum(x):
     return np.cumsum(np.where(np.isfinite(x), x, 0.0))
 
 
-def _drawdown_pct(cum):
-    peak = np.maximum.accumulate(cum)
-    with np.errstate(divide="ignore", invalid="ignore"):
-        dd = (cum - peak) / np.where(peak != 0, np.abs(peak), 1.0) * 100.0
+def _drawdown_pct(cum, invested=None):
+    """Underwater curve in % of invested capital (book/2), like metrics.drawdown_pct.
+
+    The running peak starts at 0 so a first-day loss counts. Dividing by the
+    peak of cumulative PnL (the old form) printed -200% early in a run.
+    `invested=None` (old artifacts without a book) falls back to book = 1.
+    """
+    cum = np.asarray(cum, dtype=np.float64)
+    if cum.size == 0:
+        return cum
+    peak = np.maximum.accumulate(np.concatenate([[0.0], cum]))[1:]
+    inv = 0.5 if not invested or invested <= 0 else float(invested)
+    dd = (cum - peak) / inv * 100.0
     return np.where(np.isfinite(dd), dd, 0.0)
 
 
@@ -224,6 +233,7 @@ def build_series_arrays(rep):
         np.zeros(len(dates)),) * 7
     return {
         "dates": dates, "raw": raw, "cost": cost, "hf": hf, "turnover": turnover,
+        "invested": (float(r["book"]) / 2.0) if r.get("book") else None,
         "gross": gross, "longs": longs, "shorts": shorts, "net": net,
         "active": active, "maxw": maxw, "conc": conc,
     }
@@ -273,14 +283,14 @@ def write_periods_csv(path, periods):
 def write_equity_csv(path, a):
     raw_cum = _cum(a["raw"])
     cost_cum = _cum(a["cost"])
-    dd = _drawdown_pct(raw_cum)
+    dd = _drawdown_pct(raw_cum, a.get("invested"))
     _write_csv(path, ["date", "raw_pnl", "raw_equity", "cost_pnl", "cost_equity",
                       "drawdown_pct"],
                zip(a["dates"], a["raw"], raw_cum, a["cost"], cost_cum, dd))
 
 
 def write_drawdown_csv(path, a):
-    dd = _drawdown_pct(_cum(a["raw"]))
+    dd = _drawdown_pct(_cum(a["raw"]), a.get("invested"))
     _write_csv(path, ["date", "drawdown_pct"], zip(a["dates"], dd))
 
 
@@ -378,7 +388,7 @@ def _screen2(rep, a):
     overlay = _svg_line([raw_cum, cost_cum] + ([a["hf"]] if a["hf"] is not None else []),
                         names=["Raw PnL", "Cost Lens"] + (["HF Diagnostic"] if a["hf"] is not None else []),
                         title="Cumulative PnL (multi-lens)")
-    dd = _svg_line([_drawdown_pct(raw_cum)], names=["Drawdown"], title="Underwater drawdown (%)")
+    dd = _svg_line([_drawdown_pct(raw_cum, a.get("invested"))], names=["Drawdown"], title="Underwater drawdown (%)")
     rs63 = _rolling_sharpe(a["raw"], 63); rs252 = _rolling_sharpe(a["raw"], 252)
     rsh = _svg_line([rs63, rs252], names=["63d", "252d"], title="Rolling Sharpe")
     to = _svg_line([a["turnover"] * 100.0], names=["Turnover"], title="Daily turnover (%)")
@@ -469,6 +479,9 @@ def build_run_artifact(rep, expr, *, seed, mode, include_private=False,
     summary = {
         "run_id": run_id,
         "metrics": rep.get("metrics", {}),
+        "metrics_full": {k: v for k, v in (rep.get("metrics_full") or {}).items()
+                         if isinstance(v, (int, float))},
+        "gate_window": rep.get("gate_window"),
         "criteria": rep.get("criteria", {}),
         "passed": bool(rep.get("passed")),
         "status": _status(rep),
@@ -538,7 +551,7 @@ def _wrap_chart(svg, name):
 
 def _charts(a):
     raw_cum = _cum(a["raw"]); cost_cum = _cum(a["cost"])
-    dd = _drawdown_pct(raw_cum)
+    dd = _drawdown_pct(raw_cum, a.get("invested"))
     return {
         "equity_curve": _svg_line([raw_cum, cost_cum] + ([a["hf"]] if a["hf"] is not None else []),
                                   names=["Raw", "Cost"] + (["HF"] if a["hf"] is not None else []),
@@ -669,7 +682,7 @@ def render_dashboard(run_dir, rep, extra=None, real_pairs=None):
         "raw_cum": _js_arr(_cum(a["raw"])),
         "cost_cum": _js_arr(_cum(a["cost"])),
         "hf_cum": _js_arr(_cum(a["hf"])) if a["hf"] is not None else None,
-        "drawdown": _js_arr(_drawdown_pct(_cum(a["raw"]))),
+        "drawdown": _js_arr(_drawdown_pct(_cum(a["raw"]), a.get("invested"))),
         "rs63": _js_arr(_rolling_sharpe(a["raw"], 63)),
         "rs252": _js_arr(_rolling_sharpe(a["raw"], 252)),
         "turnover": _js_arr(a["turnover"] * 100.0),
