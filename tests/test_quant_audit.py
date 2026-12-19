@@ -149,7 +149,13 @@ def test_brain_check_diagnostics_never_gate(med_panel):
         assert k in bc, k
     assert bc["IS_LADDER_SHARPE"]["value"] == min(r["sharpe"] for r in bc["IS_LADDER_SHARPE"]["rungs"])
     assert bc["LOW_RETURNS"]["value"] == pytest.approx(rep["metrics"]["returns_pct"], abs=1e-3)
-    assert bc["LOW_RETURNS"]["pass"] is None  # threshold unknown -> report only
+    assert bc["LOW_RETURNS"]["cutoff"] == 8.0           # BRAIN 0.08, in percent
+    assert bc["LOW_2Y_SHARPE"]["cutoff"] == 1.58        # user's account default
+    assert bc["LOW_ROBUST_UNIVERSE_SHARPE"]["cutoff"] == pytest.approx(
+        0.40 * rep["metrics"]["sharpe"], abs=1e-3)
+    chn = simulate("rank(-ts_delta(close, 5))", med_panel, settings={"region": "CHN"})
+    assert chn["brain_checks"]["LOW_2Y_SHARPE"]["cutoff"] == 2.07
+    assert chn["brain_checks"]["IS_LADDER_SHARPE"]["cutoff"] == 2.02
     strict = simulate("rank(-ts_delta(close, 5))", med_panel,
                       cutoffs={"brain_2y_sharpe_min": 99.0, "brain_returns_min_pct": 999.0})
     assert strict["brain_checks"]["LOW_2Y_SHARPE"]["pass"] is False
