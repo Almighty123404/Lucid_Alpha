@@ -123,3 +123,29 @@ def test_server_runs_real_cli_and_attributes_runs(monkeypatch, tmp_path):
     a, b = asyncio.run(go())
     assert a["run_ids"] == ["run_a"] and b["run_ids"] == ["run_b"]
     assert a["status"] == b["status"] == "FAIL"
+
+
+def test_real_data_cache_round_trip(monkeypatch, tmp_path):
+    """Second call must hit the cache (no download) and give the same panel."""
+    import numpy as np
+    import real_data as rd
+
+    calls = []
+
+    def fake_download(tickers, start, end):
+        calls.append(list(tickers))
+        T, N = 300, len(tickers)
+        rng = np.random.default_rng(0)
+        c = 100 * np.exp(np.cumsum(rng.normal(0, 0.01, (T, N)), 0))
+        c[:, 0] = np.nan  # one ticker fails the coverage filter
+        d = np.arange("2020-01-01", "2021-12-31", dtype="datetime64[D]")[:T]
+        return d, {"open": c, "high": c * 1.01, "low": c * 0.99, "close": c,
+                   "volume": np.full((T, N), 1e6)}, list(tickers)
+
+    monkeypatch.setattr(rd, "_download_ohlcv", fake_download)
+    path = str(tmp_path / "cache.npz")
+    p1 = rd.generate_real_panel(n_stocks=200, cache_path=path)
+    p2 = rd.generate_real_panel(n_stocks=200, cache_path=path)
+    assert len(calls) == 1
+    assert len(calls[0]) == len(set(calls[0]))  # duplicates removed
+    assert p1.dataset_id == p2.dataset_id
