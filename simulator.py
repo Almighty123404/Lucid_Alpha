@@ -684,8 +684,8 @@ def _brain_checks(sig, W, Wd, R, panel, cs_mask, st, gwin, mg, book, floor, ann,
                          the same signal re-weighted on a point-in-time
                          "robust" universe (most liquid third of the names
                          tradable that day), market-neutral, same delay.
-    Report-only: never part of `passed` (gate invariance). Thresholds are
-    APPROX config values (see config.CUTOFFS brain_*).
+    Report-only: never part of `passed` (gate invariance). Limits come from
+    the user's BRAIN runs (config.CUTOFFS brain_*, BRAIN_REGION_LIMITS).
     """
     a, b = gwin
     out = {}
@@ -693,26 +693,30 @@ def _brain_checks(sig, W, Wd, R, panel, cs_mask, st, gwin, mg, book, floor, ann,
     def _m(Wx, win):
         return _metrics_from_weights(Wx, R, book_size=book, floor=floor, annualization=ann, window=win)
 
-    cut2 = get_cutoff("brain_2y_sharpe_min", cutoffs)
+    from config import brain_limit
+    region = getattr(st, 'region', None)
+    cs_ = brain_limit("sharpe", region, cutoffs)
+    out['LOW_SHARPE'] = {'value': round(mg['sharpe'], 4), 'cutoff': cs_,
+                         'pass': bool(mg['sharpe'] >= cs_),
+                         'note': 'BRAIN account Sharpe limit; Lucid gate stays at sharpe_min'}
+    cut2 = brain_limit("2y", region, cutoffs)
     m2 = _m(Wd, (max(a, b - 2 * 252), b))
     out['LOW_2Y_SHARPE'] = {'value': round(m2['sharpe'], 4), 'cutoff': cut2,
-                            'n_days': m2['n_days'],
-                            'pass': None if cut2 is None else bool(m2['sharpe'] >= cut2)}
-    cutl = get_cutoff("brain_ladder_sharpe_min", cutoffs)
+                            'n_days': m2['n_days'], 'pass': bool(m2['sharpe'] >= cut2)}
+    cutl = brain_limit("ladder", region, cutoffs)
     rungs = []
     k = 1
     while b - k * 252 >= a and k <= 10:
         mk = _m(Wd, (b - k * 252, b))
-        rungs.append({'years': k, 'sharpe': round(mk['sharpe'], 4),
-                      'pass': None if cutl is None else bool(mk['sharpe'] >= cutl)})
+        rungs.append({'years': k, 'sharpe': round(mk['sharpe'], 4), 'pass': bool(mk['sharpe'] >= cutl)})
         k += 1
     if not rungs:  # window shorter than one year: one rung over the window
         mk = _m(Wd, (a, b))
         rungs.append({'years': round((b - a) / 252.0, 2), 'sharpe': round(mk['sharpe'], 4),
-                      'pass': None if cutl is None else bool(mk['sharpe'] >= cutl)})
+                      'pass': bool(mk['sharpe'] >= cutl)})
     worst = min(rungs, key=lambda r: r['sharpe'])
     out['IS_LADDER_SHARPE'] = {'value': worst['sharpe'], 'cutoff': cutl, 'rungs': rungs,
-                               'pass': None if cutl is None else all(r['pass'] for r in rungs)}
+                               'pass': all(r['pass'] for r in rungs)}
     cutr = get_cutoff("brain_returns_min_pct", cutoffs)
     out['LOW_RETURNS'] = {'value': round(mg['returns_pct'], 4), 'cutoff': cutr,
                           'pass': None if cutr is None else bool(mg['returns_pct'] >= cutr)}
@@ -736,18 +740,18 @@ def _brain_checks(sig, W, Wd, R, panel, cs_mask, st, gwin, mg, book, floor, ann,
     Wr = _weights_from_signal(sig_r, book_size=book, truncation=st.truncation,
                               nan_handling=st.nanHandling)
     mr = _m(_apply_delay(Wr, st.delay), gwin)
-    alpha_n = float((W[a:b] != 0).sum(axis=1)[np.abs(W[a:b]).sum(axis=1) > 0].mean()) if (np.abs(W[a:b]).sum(axis=1) > 0).any() else 1.0
-    rob_n = float((Wr[a:b] != 0).sum(axis=1)[np.abs(Wr[a:b]).sum(axis=1) > 0].mean()) if (np.abs(Wr[a:b]).sum(axis=1) > 0).any() else 0.0
-    cut_rs = subuniverse_cutoff(rob_n, alpha_size=max(alpha_n, 1.0), alpha_sharpe=mg['sharpe'])
-    out['LOW_ROBUST_UNIVERSE_SHARPE'] = {'value': round(mr['sharpe'], 4), 'cutoff': round(cut_rs, 4),
-                                         'rule': '0.75*sqrt(robust/alpha)*alpha_Sharpe (APPROX, S1 form)',
-                                         'robust_names': round(rob_n, 1),
-                                         'pass': bool(mr['sharpe'] > cut_rs)}
-    cutrr = get_cutoff("brain_robust_returns_min_pct", cutoffs)
-    out['LOW_ROBUST_UNIVERSE_RETURNS'] = {'value': round(mr['returns_pct'], 4), 'cutoff': cutrr,
-                                          'pass': None if cutrr is None else bool(mr['returns_pct'] >= cutrr)}
-    out['_note'] = ("diagnostic only: never part of `passed`; thresholds are APPROX "
-                    "(config.CUTOFFS brain_*), calibrate from real BRAIN check output")
+    ratio = brain_limit("robust_ratio", region, cutoffs)
+    rs_cut = ratio * mg['sharpe']
+    out['LOW_ROBUST_UNIVERSE_SHARPE'] = {'value': round(mr['sharpe'], 4), 'cutoff': round(rs_cut, 4),
+                                         'rule': f'{ratio:g} x alpha Sharpe (BRAIN WITH_RATIO)',
+                                         'pass': bool(mr['sharpe'] >= rs_cut)}
+    rr_cut = ratio * mg['returns_pct']
+    out['LOW_ROBUST_UNIVERSE_RETURNS'] = {'value': round(mr['returns_pct'], 4), 'cutoff': round(rr_cut, 4),
+                                          'rule': f'{ratio:g} x alpha returns',
+                                          'pass': bool(mr['returns_pct'] >= rr_cut)}
+    out['_note'] = ("diagnostic only: never part of `passed`; limits from the user's BRAIN "
+                    "log (account/tier specific, config.CUTOFFS brain_* + "
+                    "BRAIN_REGION_LIMITS); robust universe here is a liquidity proxy")
     return out
 
 
