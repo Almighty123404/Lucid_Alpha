@@ -18,11 +18,6 @@ from data_gen import generate
 from simulator import simulate
 
 
-def _parse_bool_pasteurization(st):
-    # no-op; SimulationSettings already normalizes
-    return st
-
-
 def _build_panel(dataset, seed):
     if dataset == "real":
         from real_data import generate_real_panel
@@ -65,66 +60,126 @@ def _extra(rep, expr):
         out["expected_real_sharpe"] = adj.get("sharpe")
         out["expected_real_fitness"] = adj.get("fitness")
         out["expected_real_turnover"] = adj.get("turnover_pct")
-    except Exception:
-        pass
+    except Exception as exc:  # diagnostics must never block the run, but say so
+        print(f"WARN: DSR/expected-real diagnostics unavailable: {exc!r}", file=sys.stderr)
     return out
 
 
-def _summary(rep, run_dir):
+RESULT_PREFIX = "RESULT_JSON "
+
+
+def _status_word(rep):
+    if rep.get("error"):
+        return "ERROR"
+    return "PASS" if rep.get("passed") else "FAIL"
+
+
+def _emit_result(rep, run_dir, manifest):
+    """One machine-readable line per run, parsed by the Web Studio.
+
+    The Studio used to discover run ids by diffing the runs folder, which
+    misattributes runs when jobs overlap; this line is the contract instead.
+    """
+    print(RESULT_PREFIX + json.dumps({
+        "run_id": manifest["run_id"], "run_dir": str(run_dir),
+        "status": manifest.get("status", _status_word(rep)),
+        "unevaluated_gates": rep.get("unevaluated_gates", []),
+    }), flush=True)
+
+
+def _summary(rep, run_dir, extra=None, verbose=False):
     m = rep.get("metrics", {})
+    crit = rep.get("criteria", {})
     print(f"RUN      : {rep.get('run_id','')}")
     print(f"DATASET  : {(rep.get('dataset_id') or '')[:8]}")
     print(f"MODE     : {rep.get('mode','')}")
     print(f"EXPR_HASH: {rep.get('expression_hash','')[:12]}")
     print("-" * 40)
-    print(f"Sharpe            : {m.get('sharpe',0):8.2f} | {'PASS' if rep['criteria'].get('sharpe',{}).get('pass') else 'FAIL'}")
-    print(f"Fitness           : {m.get('fitness',0):8.2f} | {'PASS' if rep['criteria'].get('fitness',{}).get('pass') else 'FAIL'}")
-    print(f"Turnover          : {m.get('turnover_pct',0):7.2f}%| {'PASS' if rep['criteria'].get('turnover',{}).get('pass') else 'FAIL'}")
-    sub = rep.get('criteria', {}).get('subuniverse_sharpe', {})
-    print(f"Sub-universe      : {sub.get('value',0):8.2f} | {'PASS' if sub.get('pass') else 'FAIL'}")
+    if rep.get("error"):
+        print(f"ERROR    : {rep['error']}")
+    else:
+        def _mark(name):
+            return "PASS" if crit.get(name, {}).get("pass") else "FAIL"
+        print(f"Sharpe            : {m.get('sharpe',0):8.2f} | {_mark('sharpe')}")
+        print(f"Fitness           : {m.get('fitness',0):8.2f} | {_mark('fitness')}")
+        print(f"Turnover          : {m.get('turnover_pct',0):7.2f}%| {_mark('turnover')}")
+        sub = crit.get('subuniverse_sharpe', {})
+        print(f"Sub-universe      : {sub.get('value',0):8.2f} | {_mark('subuniverse_sharpe')}")
+        sc = crit.get('self_correlation', {})
+        if sc.get('evaluated', True):
+            print(f"Self-correlation  : {sc.get('value',0):8.2f} | {_mark('self_correlation')}")
+        else:
+            print("Self-correlation  :      n/a | NOT EVALUATED (no reference pool)")
+        if verbose and extra:
+            for k, v in sorted(extra.items()):
+                print(f"{k:<18}: {v}")
     print("-" * 40)
-    print(f"DECISION : {'PASS' if rep.get('passed') else 'BLOCKED'}")
+    print(f"DECISION : {_status_word(rep)}")
     print(f"REPORT   : {os.path.join(run_dir, 'report.html')}")
 
 
-def cmd_simulate(args):
+def _read_expression(args):
     if getattr(args, "expr", None) is not None:
-        expr = args.expr.strip()
-    elif os.path.exists(getattr(args, "expr_file", "") or ""):
-        expr = open(args.expr_file, encoding="utf-8").read().strip()
-    else:
-        expr = getattr(args, "expr_file", None)
-    panel = _build_panel(args.dataset, args.seed)
-    rep = simulate(expr, panel, (), (), settings=_settings_dict(args), mode=args.mode)
-    from reporting import build_run_artifact, hash_expr
+        return args.expr.strip()
+    path = getattr(args, "expr_file", None)
+    if not path or not os.path.isfile(path):
+        raise SystemExit(f"fastexp: expression file not found: {path!r}")
+    with open(path, encoding="utf-8") as f:
+        return f.read().strip()
+
+
+def _reference_pool(args, panel):
+    """Reference alphas for the self-correlation gate (skipped with --no-refs)."""
+    if getattr(args, "no_refs", False):
+        return []
+    from simulator import build_reference_pool
+    return build_reference_pool(panel, settings=_settings_dict(args), log_trials=False)
+
+
+def _run_one(args, expr, panel, refs):
+    from reporting import build_run_artifact
+    rep = simulate(expr, panel, refs, (), settings=_settings_dict(args), mode=args.mode)
+    extra = _extra(rep, expr)
     run_dir, manifest = build_run_artifact(rep, expr, seed=args.seed, mode=args.mode,
                                            include_private=args.include_private,
-                                           extra=_extra(rep, expr) if not args.verbose else {},
-                                           out_root=args.output)
+                                           extra=extra, out_root=args.output)
     rep.update(run_id=manifest["run_id"], expression_hash=manifest["expression_hash"])
-    _summary(rep, run_dir)
+    return rep, run_dir, manifest, extra
+
+
+def cmd_simulate(args):
+    expr = _read_expression(args)
+    panel = _build_panel(args.dataset, args.seed)
+    refs = _reference_pool(args, panel)
+    rep, run_dir, manifest, extra = _run_one(args, expr, panel, refs)
+    _summary(rep, run_dir, extra, verbose=getattr(args, "verbose", False))
+    _emit_result(rep, run_dir, manifest)
 
 
 def cmd_batch(args):
-    from reporting import build_run_artifact
-    seen = 0
+    exprs = []
     with open(args.input, encoding="utf-8") as f:
-        for line in f:
+        for lineno, line in enumerate(f, 1):
             line = line.strip()
             if not line:
                 continue
-            rec = json.loads(line)
-            expr = rec.get("expression") or rec.get("expr")
-            if not expr:
+            try:
+                rec = json.loads(line)
+            except ValueError as exc:
+                print(f"BATCH: skipping line {lineno}: invalid JSON ({exc})", file=sys.stderr)
                 continue
-            panel = _build_panel(args.dataset, args.seed)
-            rep = simulate(expr, panel, (), (), settings=_settings_dict(args), mode=args.mode)
-            build_run_artifact(rep, expr, seed=args.seed, mode=args.mode,
-                               include_private=args.include_private,
-                               extra=_extra(rep, expr) if not args.verbose else {},
-                               out_root=args.output)
-            seen += 1
-    print(f"BATCH: {seen} runs written to {args.output}")
+            expr = rec.get("expression") or rec.get("expr")
+            if expr:
+                exprs.append(expr)
+    # The panel and reference pool depend only on dataset/seed/settings, so
+    # build them once for the whole batch (panel build dominates run time).
+    panel = _build_panel(args.dataset, args.seed) if exprs else None
+    refs = _reference_pool(args, panel) if exprs else []
+    for expr in exprs:
+        rep, run_dir, manifest, _ = _run_one(args, expr, panel, refs)
+        print(f"RUN      : {manifest['run_id']} {manifest['status']}")
+        _emit_result(rep, run_dir, manifest)
+    print(f"BATCH: {len(exprs)} runs written to {args.output}")
 
 
 def cmd_compare(args):
@@ -175,6 +230,8 @@ def main(argv=None):
     s.add_argument("--output", default="reports/runs")
     s.add_argument("--include-private", action="store_true")
     s.add_argument("--verbose", action="store_true")
+    s.add_argument("--no-refs", action="store_true",
+                   help="skip the reference pool (self-correlation gate is then NOT EVALUATED)")
 
     b = sub.add_parser("batch")
     b.add_argument("--input", required=True)
@@ -189,6 +246,8 @@ def main(argv=None):
     b.add_argument("--output", default="reports/runs")
     b.add_argument("--include-private", action="store_true")
     b.add_argument("--verbose", action="store_true")
+    b.add_argument("--no-refs", action="store_true",
+                   help="skip the reference pool (self-correlation gate is then NOT EVALUATED)")
 
     c = sub.add_parser("compare")
     c.add_argument("--run-id", required=True)

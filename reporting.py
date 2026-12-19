@@ -228,7 +228,14 @@ def write_exposures_csv(path, a):
 def _svg_line(series_list, width=640, height=200, names=None, title="", x=None):
     """series_list: list of 1-D arrays to overlay; names optional labels."""
     import html as _html
-    series = [np.asarray(s, dtype=np.float64) for s in series_list]
+    series = [np.asarray(s, dtype=np.float64).ravel() for s in series_list]
+    series = [s for s in series if s.size]  # errored runs carry no PnL
+    if not series:
+        return (f'<svg viewBox="0 0 {width} {height}" xmlns="http://www.w3.org/2000/svg" '
+                f'preserveAspectRatio="none" style="width:100%;height:{height}px">'
+                f'<rect width="100%" height="100%" fill="#fff"/>'
+                f'<text x="6" y="12" font-size="11" fill="#333">{_html.escape(title)}</text>'
+                f'<text x="6" y="30" font-size="11" fill="#999">no data</text></svg>')
     flat = [v for s in series for v in np.where(np.isfinite(s), s, np.nan)]
     flat = [v for v in flat if not np.isnan(v)]
     if not flat:

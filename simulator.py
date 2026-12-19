@@ -759,8 +759,14 @@ def simulate(expr_str, panel, refs=(), own_refs=(), settings=None, cutoffs=None,
         'turnover': {'value': round(m['turnover_pct'], 2), 'requirement': f"{to_min * 100:.0f}%-{to_max * 100:.0f}%", 'pass': bool(to_min <= t <= to_max)},
         'weight_concentration': {'value': round(maxw, 2), 'requirement': f"<= {conc_max * 100:.0f}%", 'pass': bool(maxw / 100.0 <= conc_max)},
         'subuniverse_sharpe': {'value': round(subsh, 4), 'requirement': f"> {round(sub_cut, 4)} (0.75*sqrt(sub/alpha)*alpha_Sharpe)", 'pass': bool(subsh > sub_cut)},
-        'self_correlation': {'value': round(maxcorr4, 4), 'requirement': f"< {corr_max} (4Y) or Sharpe >= {improve:.2f}x EVERY correlated ref", 'pass': bool(corr_pass)},
+        'self_correlation': {'value': round(maxcorr4, 4), 'requirement': f"< {corr_max} (4Y) or Sharpe >= {improve:.2f}x EVERY correlated ref", 'pass': bool(corr_pass),
+                             'evaluated': bool(allrefs)},
     }
+    # Without any reference PnL the self-correlation gate cannot be computed;
+    # say so explicitly instead of reporting a silent pass.
+    rep['unevaluated_gates'] = [] if allrefs else ['self_correlation']
+    if not allrefs:
+        criteria['self_correlation']['requirement'] = "NOT EVALUATED (no reference pool supplied)"
     if best4 is not None:
         rep['top_corr_ref'] = best4[0]
         rep['top_corr_ref_sharpe'] = round(float(best4[1]), 4)
@@ -836,7 +842,40 @@ def failed_criteria(rep):
     return [k for k, v in rep['criteria'].items() if not v['pass']]
 
 
-def build_reference_pool(panel, named_exprs, settings=None):
+# Default reference pool for the self-correlation gate. Shared by run.py, the
+# CLI, the SDK and the Studio so every entry point evaluates the same gate.
+DEFAULT_REF_EXPRS = [
+    ("ref_mom60", "ts_mean(returns, 60)"),
+    ("ref_rev5", "-ts_zscore(returns, 5)"),
+    ("ref_quality", "rank(ts_backfill(ebitda, 63) / ts_backfill(assets, 63))"),
+    ("ref_volume_spike", "rank(volume / ts_mean(volume, 20))"),
+    ("ref_mom120", "ts_zscore(close, 120)"),
+    ("ref_lowvol", "-rank(ts_std_dev(returns, 20))"),
+    ("ref_asset_turnover", "rank(ts_backfill(sales, 63) / ts_backfill(assets, 63))"),
+    ("ref_highvol", "rank(ts_std_dev(returns, 20))"),
+]
+
+
+def build_reference_pool(panel, named_exprs=None, settings=None, log_trials=True):
+    """Simulate the reference alphas once and return their PnL pool.
+
+    log_trials=True keeps the historical behaviour (run.py / competition).
+    User-facing entry points pass False so that loading the fixed reference
+    pool for every single run does not add 8 trials to N_trials each time.
+    """
+    if named_exprs is None:
+        named_exprs = DEFAULT_REF_EXPRS
+    if log_trials:
+        return _build_reference_pool(panel, named_exprs, settings)
+    import selection as _sel
+    prev, _sel.AUTO_LOG = _sel.AUTO_LOG, False
+    try:
+        return _build_reference_pool(panel, named_exprs, settings)
+    finally:
+        _sel.AUTO_LOG = prev
+
+
+def _build_reference_pool(panel, named_exprs, settings=None):
     pool = []
     for name, expr in named_exprs:
         try:
