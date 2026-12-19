@@ -42,7 +42,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 RUNS_DIR = REPO_ROOT / "reports" / "runs"
 WEB_DIR = Path(__file__).resolve().parent / "web" / "static"
 
-TERMINAL = {"PASS", "FAIL", "BLOCKED", "ERROR", "STOPPED"}
+TERMINAL = {"PASS", "FAIL", "BLOCKED", "ERROR", "STOPPED", "DONE"}
 DATASETS = ["synthetic", "real"]
 MODES = ["fast_gate", "high_fidelity"]
 UNIVERSES = ["TOP3000", "TOP1000", "TOP500", "TOP200"]
@@ -218,6 +218,37 @@ async def _run_cli_now(job, args):
                  f"finished rc={rc} status={job['status']} runs={job['run_ids']}")
 
 
+async def _run_script(job, argv):
+    """Run `python -u <argv>` from the repo root (competition, GP campaign,
+    walk-forward). Shares the job slots and log stream with simulations; a
+    clean exit is DONE because these scripts write reports, not run folders."""
+    async with _slots():
+        if job["status"] == "STOPPED":
+            return
+        env = dict(os.environ, PYTHONUNBUFFERED="1")
+        cmd = [sys.executable, "-u", *argv]
+        JOBS.publish(job, "SYSTEM", " ".join(cmd))
+        job["status"] = "RUNNING"
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd, cwd=str(REPO_ROOT), env=env,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        except Exception as exc:
+            JOBS.publish(job, "ERROR", f"failed to start process: {exc}")
+            job["status"] = "ERROR"
+            job["returncode"] = -1
+            return
+        job["proc"] = proc
+        await asyncio.gather(_pump(proc.stdout, "INFO", job),
+                             _pump(proc.stderr, "STDERR", job))
+        rc = await proc.wait()
+        job["proc"] = None
+        job["returncode"] = rc
+        if job["status"] != "STOPPED":
+            job["status"] = "DONE" if rc == 0 else "ERROR"
+        JOBS.publish(job, "SYSTEM", f"finished rc={rc} status={job['status']}")
+
+
 # --------------------------------------------------------------------------
 # Pydantic request models
 # --------------------------------------------------------------------------
@@ -286,6 +317,10 @@ def _common_args(payload):
 # App + routes
 # --------------------------------------------------------------------------
 app = FastAPI(title="Fastexp Web Studio", version="1.0.0")
+
+# Lab website API (read-only artifact views + research job launchers).
+from fastexp.lab_api import router as lab_router  # noqa: E402
+app.include_router(lab_router)
 
 
 @app.get("/")

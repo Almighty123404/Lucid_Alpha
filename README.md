@@ -553,24 +553,26 @@ python -m fastexp.server                # http://127.0.0.1:8000
 python -m fastexp.server --port 9000
 ```
 
-The studio provides:
+The studio is a full lab website covering every stage of the pipeline: Studio,
+Runs and run pages, Compare, Agents, Competition, GP and walk-forward,
+Selection controls, Calibration, Model risk, Gates and settings, Data and
+fields, and an Operators reference for all 70 evaluator functions. Page-by-page
+detail, the `/api/v1/lab/*` endpoints and the JavaScript extension points are in
+[`fastexp/web/README.md`](fastexp/web/README.md).
 
-- **Alpha Formula Playground** — a Monaco editor with syntax highlighting,
-  operator/field autocomplete, real-time linting (balanced parentheses and
-  unknown-name checks), and a slide-out Operator Reference drawer.
-- **Preset Templates** — momentum, mean reversion, volume shock, quality, low/high
-  volatility, and asset turnover.
-- **Parameter Configurator** — dataset, mode, seed, universe, neutralization,
-  truncation slider, decay, and an include-private toggle with a warning badge.
-- **Batch Upload** — a drag-and-drop zone accepting `.txt` (one expression per
-  line) or `.jsonl` (batch lists).
-- **Job Queue** — a live table of `QUEUED / RUNNING / PASS / FAIL / BLOCKED /
-  ERROR / STOPPED` jobs with per-job Stop and Open Report controls.
-- **Live Console** — a collapsible, color-coded terminal streaming execution
-  output in real time over a WebSocket, with an Open Interactive Report action
-  on completion.
-- **Runs Browser** — every run listed with Dashboard and Report links, served
-  directly from the artifact directory.
+The Studio page provides:
+
+- **Expression editor** — Monaco with autocomplete and hover docs for all 70
+  operators and every panel field (a plain editor is used if the CDN is
+  unreachable), plus a server-side parse check that reports node count, fields,
+  family and unit issues. Parse errors never block a run.
+- **Preset templates**, the **settings** form (dataset, execution lens, seed,
+  universe, neutralization, truncation, decay, keep-raw-expression toggle) and
+  **batch** input with `.txt` / `.jsonl` drag and drop.
+- **Pipeline strip and gate ledger** — the nine simulation stages, and each gate
+  drawn on its own scale against its frozen threshold for the latest run.
+- **Jobs and live output** — per-job status, Stop, Open run, and the streamed
+  console over a WebSocket.
 
 Backend endpoints (local-first FastAPI service, `fastexp/server.py`):
 
@@ -725,9 +727,9 @@ data. It provides:
 Plotly is loaded from the pinned CDN URL at runtime. If external browser assets
 are unavailable, use `report.html` or the CSV/JSON files directly.
 
-The project does not currently include a web server, `/runs` catalog, browser
-route system, or a multi-run web comparison workspace. Run comparison is
-available through the CLI and generated JSON.
+The Web Studio (`python -m fastexp.server`) adds a runs catalog, per-run
+pages, two-run comparison and an artifact audit view over the same files; see
+[`fastexp/web/README.md`](fastexp/web/README.md).
 
 ## Data and Point-in-Time Safety
 
@@ -897,9 +899,6 @@ features:
 - G6 coverage and G7 earnings-event receivers await supplied Brain exports.
 - Some extended codebooks and tenors remain deferred, including additional
   `iv_120/20`, `rnd`, `fnd6`, and flag fields.
-- A web server, `/runs` catalog, multi-run browser comparison, and artifact-tree
-  web inspector are not implemented; static per-run dashboards and CLI compare
-  are the supported interfaces.
 - There is no live order-routing, broker, execution, or capital-management
   integration.
 - No backtest result should be interpreted as a forecast, recommendation, or
