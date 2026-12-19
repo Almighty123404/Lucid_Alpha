@@ -399,7 +399,7 @@ def diagnose_component(expr_str, panel, refs=(), own_refs=(), settings=None):
         return {'expr': expr_str, 'error': rep['error'], 'keep': False,
                 'reason': 'simulation error; discard.'}
     m = rep['metrics']
-    yearly = rep.get('yearly', [])
+    yearly = rep.get('yearly_gate', rep.get('yearly', []))
     sig = _signal_matrix(expr_str, panel)
     cov = _coverage_by_year(sig, panel.dates) if sig is not None else {}
     curve = _curve_sentence(yearly, m['sharpe'])
@@ -857,7 +857,7 @@ class Optimizer:
                 'node': wrap_ts_delta(node, 5)})
 
         if 'sharpe' in failed or 'fitness' in failed:
-            yearly = rep.get('yearly', [])
+            yearly = rep.get('yearly_gate', rep.get('yearly', []))
             worst = min(yearly, key=lambda y: y['sharpe']) if yearly else None
             worst_txt = f"weakest year is {worst['year']} (Sharpe {worst['sharpe']:.2f})" if worst else "performance uneven across years"
             sparse = {f for f in field_names(node) if any(tok in f for tok in SPARSE_TOKENS)} - backfilled_fields(node)

@@ -203,3 +203,50 @@ def test_turnover_slope_pooled_scope():
     else:
         assert p == s  # no batch file -> falls back to submitted
 
+
+
+def test_dsr_matches_textbook_per_period_formula():
+    """Audit P0-1: DSR uses PER-PERIOD SR (not annualized) with null
+    V[SR]=1/(T-1). Reference values computed independently from the
+    Bailey-Lopez de Prado closed form on a Gaussian series."""
+    import math
+    from statistics import NormalDist
+    rng = np.random.default_rng(0)
+    T = 756
+    x = rng.normal(0.0, 0.01, T)
+    x = x - x.mean() + 2.5 / math.sqrt(252) * 0.01 * (x.std(ddof=1) / 0.01)
+    pnl = np.r_[0.0, x]
+    sr = x.mean() / x.std(ddof=1)
+    nd = NormalDist()
+    g = 0.5772156649
+    for N in (10, 100, 1000):
+        sr0 = math.sqrt(1.0 / (T - 1)) * ((1 - g) * nd.inv_cdf(1 - 1 / N) + g * nd.inv_cdf(1 - 1 / (N * math.e)))
+        mu = x.mean(); sp = x.std()
+        sk = ((x - mu) ** 3).mean() / sp ** 3
+        ku = ((x - mu) ** 4).mean() / sp ** 4
+        ref = nd.cdf((sr - sr0) * math.sqrt(T - 1) / math.sqrt(1 - sk * sr + (ku - 1) / 4 * sr * sr))
+        assert abs(deflated_sharpe_ratio(pnl, N) - ref) < 2e-3, (N, ref)
+    # annual SR 2.5 over 3y should NOT be zeroed at N=1000 (old bug gave 0.0)
+    assert deflated_sharpe_ratio(pnl, 1000) > 0.5
+
+
+def test_dsr_cross_trial_variance_raises_benchmark():
+    rng = np.random.default_rng(1)
+    pnl = np.r_[0.0, rng.normal(0.0012, 0.01, 756)]
+    lo = deflated_sharpe_ratio(pnl, 100)
+    hi_var = deflated_sharpe_ratio(pnl, 100, sr_var=(1.0 / np.sqrt(252)) ** 2)
+    assert hi_var <= lo
+
+
+def test_scope_multiplicity_counts_search_panels(tmp_path):
+    """Audit P0-2: trials on train/holdout slices must count toward N."""
+    reg = TrialRegistry(str(tmp_path / "t.jsonl"))
+    for i in range(50):
+        reg.log(f"s{i}", "panelX[train]", {}, 1.0, 1.0, False, scope="camp")
+    reg.log("final", "panelX-full", {}, 2.0, 1.5, True, scope="camp")
+    rep = {"dataset_id": "panelX-full", "pnl": list(np.r_[0.0, np.random.default_rng(2).normal(0.001, 0.01, 500)]),
+           "passed": True}
+    _, by_ds = promotion_eligible(rep, reg, DSR_PROMOTE, scope="camp")
+    _, by_scope = promotion_eligible(rep, reg, DSR_PROMOTE, scope="camp", multiplicity="scope")
+    assert by_ds["n_trials"] == 1 and by_scope["n_trials"] == 51
+    assert by_scope["dsr"] <= by_ds["dsr"]

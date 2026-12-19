@@ -122,8 +122,10 @@ def test_cost_lens_never_enters_gates(panel, refs):
 def test_returns_geo_matches_cagr_definition(panel, refs):
     import numpy as np
     rep = simulate("ts_decay_linear(-ts_zscore(returns, 21), 10)", panel, refs, (), settings=None)
-    m = rep["metrics"]
-    x = rep["pnl"][1:] / 0.5
+    m = rep["metrics_full"]  # full-sample series (metrics = IS gate window)
+    W = rep["_report"]["weights"]
+    s0 = next(t for t in range(1, len(W)) if np.abs(W[t - 1]).sum() > 0)  # live start (audit P2)
+    x = rep["pnl"][s0:] / 0.5
     expect = (float(np.prod(1.0 + x)) ** (252.0 / len(x)) - 1.0) * 100.0
     assert m["returns_geo_pct"] == pytest.approx(expect, abs=1e-3)
     # linear annualization understates compounding for this profitable alpha

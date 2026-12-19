@@ -118,10 +118,18 @@ def var_es_normal(mu, sigma, alpha):
 
 
 def var_es_t(mu, sigma, nu, alpha):
-    """Closed form, notes eq.13 (standardized t, scaled)."""
+    """Closed form, notes eq.13, for a Student-t loss with mean mu and
+    STANDARD DEVIATION sigma.
+
+    Eq.13 is stated for the t SCALE parameter; a standard t(nu) has variance
+    nu/(nu-2), so the scale matching standard deviation sigma is
+    sigma*sqrt((nu-2)/nu). Audit P1-5: passing the sample std straight in as
+    the scale overstated VaR/ES by sqrt(nu/(nu-2)) (~22% at nu=6).
+    """
     q = _t_ppf(alpha, nu)
+    scale = sigma * math.sqrt((nu - 2.0) / nu) if nu > 2.0 else sigma
     es_std = _t_pdf(q, nu) / (1.0 - alpha) * ((nu + q * q) / (nu - 1.0))
-    return mu + sigma * q, mu + sigma * es_std
+    return mu + scale * q, mu + scale * es_std
 
 
 def fit_nu(losses, lo=4.0, hi=30.0):
@@ -196,15 +204,20 @@ def trade_lens(pnl_daily, annualization=252.0):
     if len(x) < 30:
         return out
     mu = float(x.mean())
-    down = x[x < 0]
-    dsd = float(down.std(ddof=1)) if len(down) > 1 else 0.0
+    # Audit P2: downside deviation vs a 0 target over ALL days
+    # (sqrt(mean(min(x,0)^2))), not the std of the losing days around their
+    # own mean, which overstated Sortino.
+    dsd = float(np.sqrt(np.mean(np.minimum(x, 0.0) ** 2)))
     out["sortino"] = round(float(mu / dsd * math.sqrt(annualization)), 4) if dsd > 1e-12 else 0.0
     curve = np.cumsum(x)
-    peak = np.maximum.accumulate(curve)
+    peak = np.maximum.accumulate(np.concatenate([[0.0], curve]))[1:]
     dd = float((peak - curve).max())
     out["max_drawdown"] = round(dd, 4)
-    cagr = float(curve[-1] / max(len(x) / annualization, 1e-12))
-    out["calmar"] = round(float(cagr / dd), 4) if dd > 1e-12 else float("nan")
+    # Arithmetic annual PnL (book units), not a compounded CAGR: these are
+    # additive book-PnL series. Calmar = annual PnL / max drawdown.
+    ann_pnl = float(curve[-1] / max(len(x) / annualization, 1e-12))
+    out["annual_pnl"] = round(ann_pnl, 6)
+    out["calmar"] = round(float(ann_pnl / dd), 4) if dd > 1e-12 else float("nan")
     out["hit_rate"] = round(float((x > 0).mean()), 4)
     return out
 
@@ -213,7 +226,8 @@ def conditional_risk(pnl_daily, window=252, alpha=0.95, nu=6):
     """Trailing-window VaR/ES series (risk given F_t, notes §1.2).
 
     Returns dict of arrays (NaN before window fills): hist_var, hist_es,
-    t_es. The conditional t-ES path is the stress lens: it moves with
+    t_es. Entry t is the ONE-DAY-AHEAD forecast for day t's loss, built from
+    days t-window..t-1. The conditional t-ES path is the stress lens: it moves with
     trailing volatility where full-sample statistics sit still.
     """
     x = np.asarray(pnl_daily, dtype=np.float64)
@@ -222,7 +236,9 @@ def conditional_risk(pnl_daily, window=252, alpha=0.95, nu=6):
     he = np.full(T, np.nan)
     te = np.full(T, np.nan)
     for t in range(window, T):
-        L = -x[max(1, t - window + 1):t + 1]
+        # Forecast for day t uses losses through t-1 only (audit P1-6: the
+        # window used to include day t, so the backtest saw its own answer).
+        L = -x[max(1, t - window):t]
         L = L[np.isfinite(L)]
         if len(L) < 30:
             continue
@@ -251,8 +267,10 @@ def exceedance_backtest(pnl_daily, var_series=None, alpha=0.95):
         return {"n": n, "exceed": 0, "expected_rate": 1.0 - alpha,
                 "p_value": float("nan"), "verdict": "insufficient data"}
     if var_series is None:
+        # In-sample unconditional quantile: exceedances are ~(1-a)*n by
+        # construction, so this is a sanity print, never a calibration test.
         v = float(np.sort(L)[min(int(math.ceil(alpha * n)) - 1, n - 1)])
-        exceed = int((L >= v).sum())
+        exceed = int((L > v).sum())
     else:
         v = np.asarray(var_series[1:1 + n], dtype=np.float64)
         ok = np.isfinite(v)
@@ -270,6 +288,32 @@ def exceedance_backtest(pnl_daily, var_series=None, alpha=0.95):
             pv += math.exp(math.lgamma(n + 1) - math.lgamma(k + 1)
                            - math.lgamma(n - k + 1) + k * lp + (n - k) * lq)
     pv = min(max(pv, 0.0), 1.0)
-    return {"n": n, "exceed": exceed, "expected": round(n * p, 2),
-            "expected_rate": p, "p_value": round(pv, 4),
-            "verdict": "calibrated" if pv >= 0.05 else "MISCALIBRATED"}
+    out = {"n": n, "exceed": exceed, "expected": round(n * p, 2),
+           "expected_rate": p, "p_value": round(pv, 4),
+           "verdict": "calibrated" if pv >= 0.05 else "MISCALIBRATED",
+           "kind": "unconditional-in-sample" if var_series is None else "one-day-ahead"}
+    if var_series is not None and n >= 2:
+        out["christoffersen_ind_p"] = _christoffersen_ind(L >= v)
+    return out
+
+
+def _christoffersen_ind(hits):
+    """Christoffersen (1998) independence LR test p-value (chi2, 1 df):
+    are exceedances clustered? NaN when a transition count is degenerate."""
+    h = np.asarray(hits, dtype=bool)
+    a, b = h[:-1], h[1:]
+    n00 = int((~a & ~b).sum()); n01 = int((~a & b).sum())
+    n10 = int((a & ~b).sum()); n11 = int((a & b).sum())
+    if (n00 + n01) == 0 or (n10 + n11) == 0:
+        return float("nan")
+    p01 = n01 / (n00 + n01); p11 = n11 / (n10 + n11)
+    p = (n01 + n11) / max(n00 + n01 + n10 + n11, 1)
+
+    def _ll(k, n, q):
+        if q <= 0.0 or q >= 1.0:
+            return 0.0 if (k == 0 or k == n) else float("-inf")
+        return k * math.log(q) + (n - k) * math.log(1.0 - q)
+    l0 = _ll(n01 + n11, n00 + n01 + n10 + n11, p)
+    l1 = _ll(n01, n00 + n01, p01) + _ll(n11, n10 + n11, p11)
+    lr = max(-2.0 * (l0 - l1), 0.0)
+    return round(math.erfc(math.sqrt(lr / 2.0)), 4)  # chi2(1) survival

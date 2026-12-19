@@ -33,6 +33,8 @@ def _old_mask(panel, universe, window=252, min_obs=20):
             with np.errstate(invalid='ignore'):
                 scores = np.nanmean(liq[lo:t], axis=0)
             scores = np.where(np.isfinite(scores), scores, -np.inf)
+        if t >= 1:  # audit P1-3: no liquidity print yesterday -> not eligible
+            scores = np.where(np.isfinite(liq[t - 1]), scores, -np.inf)
         order = np.argsort(-scores, kind='stable')
         mask[t, order[:size]] = True
     return mask

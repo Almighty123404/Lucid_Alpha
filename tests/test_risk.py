@@ -81,7 +81,8 @@ def test_trade_lens_textbook_and_guards():
     rng = _np.random.default_rng(0)
     x = rng.normal(0.001, 0.01, 1000)
     r = trade_lens(x)
-    mu, dsd = x.mean(), x[x < 0].std(ddof=1)
+    # downside deviation vs 0 over ALL days (audit P2), not std of losers
+    mu, dsd = x.mean(), _np.sqrt(_np.mean(_np.minimum(x, 0.0) ** 2))
     assert abs(r['sortino'] - round(float(mu / dsd * _np.sqrt(252.0)), 4)) < 1e-9
     assert r['hit_rate'] == round(float((x > 0).mean()), 4)
     assert r['max_drawdown'] >= 0.0
@@ -90,3 +91,30 @@ def test_trade_lens_textbook_and_guards():
     assert trade_lens(_np.zeros(40))['sortino'] == 0.0
     assert len(trade_lens(_np.ones(10))) == 1  # n<30 -> n_days only
 
+
+
+def test_t_var_es_matches_unit_variance_t_quantiles():
+    """Audit P1-5: sigma is the STANDARD DEVIATION, so the t scale is
+    sigma*sqrt((nu-2)/nu). Compare with Monte Carlo on a unit-variance t6."""
+    import numpy as _np
+    from risk import var_es_t
+    rng = _np.random.default_rng(0)
+    L = rng.standard_t(6, 400000) / _np.sqrt(1.5)
+    q = _np.quantile(L, 0.99)
+    es = L[L >= q].mean()
+    v, e = var_es_t(0.0, 1.0, 6.0, 0.99)
+    assert abs(v - q) < 0.03 and abs(e - es) < 0.05
+
+
+def test_conditional_var_is_one_day_ahead():
+    """Audit P1-6: day t's VaR must not use day t's loss."""
+    import numpy as _np
+    from risk import conditional_risk
+    rng = _np.random.default_rng(3)
+    x = _np.r_[0.0, rng.normal(0, 0.01, 600)]
+    y = x.copy()
+    y[400] = -5.0  # a huge loss on day 400
+    a = conditional_risk(x, window=252)["hist_var"]
+    b = conditional_risk(y, window=252)["hist_var"]
+    assert a[400] == b[400]          # forecast for day 400 unchanged
+    assert b[401] >= a[401]          # the loss enters the NEXT day's window

@@ -122,6 +122,7 @@ def _manifest(rep, expr, seed, mode, include_private, run_id):
         "simulation_settings": dict(st),
         "exec_settings": rep.get("exec_settings"),
         "unevaluated_gates": list(rep.get("unevaluated_gates", [])),
+        "gate_window": rep.get("gate_window"),
         "gate_version": _GATE_VERSION,
         "config_version": _CONFIG_VERSION,
         "engine_version": ENGINE_VERSION,
