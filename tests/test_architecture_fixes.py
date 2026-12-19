@@ -227,3 +227,15 @@ def test_server_jsonl_upload_keeps_records():
     recs = _parse_batch_records('{"expr": "x", "decay": 3, "name": "n"}\nbad\n[1]\n', "f.jsonl")
     assert recs == [{"expr": "x", "decay": 3, "name": "n"}]
     assert _parse_batch_records("a\nb\n", "f.txt") == [{"expression": "a"}, {"expression": "b"}]
+
+
+def test_drawdown_series_uses_invested_capital():
+    """drawdown.csv matches metrics.drawdown_pct units (% of book/2), never -200%."""
+    import numpy as np
+    from reporting import _drawdown_pct
+    cum = np.array([0.01, 0.005, 0.02, 0.0])
+    dd = _drawdown_pct(cum, invested=0.5)
+    assert np.allclose(dd, [0.0, -1.0, 0.0, -4.0])
+    # a first-day loss counts against a zero peak
+    assert _drawdown_pct(np.array([-0.01]), invested=0.5)[0] == -2.0
+    assert _drawdown_pct(np.array([])).size == 0

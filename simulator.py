@@ -297,6 +297,7 @@ def _reporting_series(panel, Wd, raw_pnl, book, cost_bps):
         'turnover': turns,
         'raw_pnl': raw_pnl,
         'cost_pnl': raw_pnl - cost,
+        'book': float(book),
     }
 
 
