@@ -5,39 +5,42 @@ from xml.sax.saxutils import escape as esc
 OUT = pathlib.Path(__file__).parent
 SANS = "Segoe UI, Helvetica, Arial, sans-serif"
 MONO = "Consolas, 'SF Mono', Menlo, monospace"
-# Web Studio tokens (src/fastexp/web/static/style.css)
-INK, GRAPHITE, FAINT = "#17212A", "#4F5C65", "#7B878F"
-COBALT, COBALT_INK, VIOLET = "#1F45C8", "#16338F", "#5E47A0"
-PASS, FAIL, AMBER, ORANGE = "#17734A", "#B42318", "#8A5800", "#D2691E"
+# Quant terminal palette: black base, neon green / cyan / blue accents
+BG, PANEL, CARD = "#020604", "#06100B", "#0A1712"
+TEXT, GRAPHITE, FAINT = "#E9FFF3", "#8FB3A2", "#5F7F71"
+NEON, CYAN, BLUE, TEAL, LIME = "#39FF88", "#22D3EE", "#4D8DFF", "#14E0B4", "#B8FF3D"
+FAIL, ORANGE = "#FF4D6A", "#FFB547"
+INK = NEON
+COBALT, COBALT_INK, VIOLET, PASS, AMBER = CYAN, CYAN, TEAL, NEON, LIME
 W, H = 1720, 2470
 LANE = {
-    "entry": ("#E3E9FB", "#9EB1EA", COBALT_INK),
-    "expr": ("#ECE7F8", "#B9AEDB", VIOLET),
-    "data": ("#F6EBD3", "#DDC48C", AMBER),
-    "sim": ("#F2F5F3", "#A9B4AF", INK),
-    "gate": ("#FBE3E0", "#E6A9A2", FAIL),
-    "sel": ("#E3E9FB", "#9EB1EA", COBALT_INK),
-    "out": ("#DDF0E5", "#93C6AA", PASS),
+    "entry": ("#041217", CYAN, CYAN),
+    "expr": ("#04140F", TEAL, TEAL),
+    "data": ("#0C1405", LIME, LIME),
+    "sim": ("#04120A", NEON, NEON),
+    "gate": ("#160609", FAIL, FAIL),
+    "sel": ("#050D1C", BLUE, BLUE),
+    "out": ("#04120A", NEON, NEON),
 }
 s = []
 
 
 def lane(x, y, w, h, key, title, sub=""):
     f, e, c = LANE[key]
-    s.append(f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="18" fill="{f}" stroke="{e}" stroke-width="1.5"/>')
+    s.append(f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="18" fill="{f}" stroke="{e}" stroke-opacity="0.55" stroke-width="1.5" filter="url(#glow)"/>')
     s.append(f'<text x="{x+22}" y="{y+32}" font-family="{SANS}" font-size="15" font-weight="700" letter-spacing="2" fill="{c}">{esc(title)}</text>')
     if sub:
         s.append(f'<text x="{x+22}" y="{y+52}" font-family="{SANS}" font-size="12.5" fill="{GRAPHITE}">{esc(sub)}</text>')
 
 
 def card(x, y, w, h, title, lines=(), accent=COBALT, num=None, chip=None, dark=False):
-    fill, tc, lc = (INK, "#FFFFFF", "#C9D3DC") if dark else ("#FFFFFF", INK, GRAPHITE)
-    s.append(f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="10" fill="{fill}" stroke="{accent}" stroke-opacity="0.55" filter="url(#sh)"/>')
+    fill, tc, lc = ("#000000", accent, "#CFE9DC") if dark else (CARD, TEXT, GRAPHITE)
+    s.append(f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="10" fill="{fill}" stroke="{accent}" stroke-opacity="{0.9 if dark else 0.35}"/>')
     s.append(f'<rect x="{x}" y="{y+10}" width="4" height="{h-20}" rx="2" fill="{accent}"/>')
     tx = x + 16
     if num is not None:
         s.append(f'<circle cx="{x+26}" cy="{y+24}" r="13" fill="{accent}"/>'
-                 f'<text x="{x+26}" y="{y+29}" text-anchor="middle" font-family="{SANS}" font-size="13" font-weight="700" fill="#FFFFFF">{num}</text>')
+                 f'<text x="{x+26}" y="{y+29}" text-anchor="middle" font-family="{SANS}" font-size="13" font-weight="700" fill="#000000">{num}</text>')
         tx = x + 46
     s.append(f'<text x="{tx}" y="{y+30}" font-family="{SANS}" font-size="15" font-weight="700" fill="{tc}">{esc(title)}</text>')
     for i, ln in enumerate(lines):
@@ -46,8 +49,8 @@ def card(x, y, w, h, title, lines=(), accent=COBALT, num=None, chip=None, dark=F
         s.append(f'<text x="{x+16}" y="{y+54+i*18}" font-family="{MONO if mono else SANS}" font-size="{12 if mono else 12.5}" fill="{lc}">{esc(txt)}</text>')
     if chip:
         cw = 8 + 7.2 * len(chip)
-        s.append(f'<rect x="{x+w-cw-10}" y="{y+h-28}" width="{cw}" height="20" rx="10" fill="{COBALT}" fill-opacity="0.12" stroke="{COBALT}" stroke-opacity="0.6"/>'
-                 f'<text x="{x+w-cw/2-10}" y="{y+h-14}" text-anchor="middle" font-family="{MONO}" font-size="11.5" fill="{COBALT_INK}">{esc(chip)}</text>')
+        s.append(f'<rect x="{x+w-cw-10}" y="{y+h-28}" width="{cw}" height="20" rx="10" fill="{NEON}" fill-opacity="0.10" stroke="{NEON}" stroke-opacity="0.6"/>'
+                 f'<text x="{x+w-cw/2-10}" y="{y+h-14}" text-anchor="middle" font-family="{MONO}" font-size="11.5" fill="{NEON}">{esc(chip)}</text>')
 
 
 MK = {}
@@ -62,7 +65,7 @@ def arrow(pts, label=None, lx=None, ly=None, color=GRAPHITE, dash=None):
         lx = lx if lx is not None else (pts[0][0] + pts[-1][0]) / 2
         ly = ly if ly is not None else (pts[0][1] + pts[-1][1]) / 2
         tw = 7.0 * len(label) + 14
-        s.append(f'<rect x="{lx-tw/2}" y="{ly-13}" width="{tw}" height="20" rx="10" fill="#FFFFFF" stroke="{color}" stroke-opacity="0.35"/>'
+        s.append(f'<rect x="{lx-tw/2}" y="{ly-13}" width="{tw}" height="20" rx="10" fill="{BG}" stroke="{color}" stroke-opacity="0.6"/>'
                  f'<text x="{lx}" y="{ly+1}" text-anchor="middle" font-family="{MONO}" font-size="11.5" fill="{color}">{esc(label)}</text>')
 
 
@@ -77,23 +80,24 @@ def row(cards, y, h, w=220, gap=15, x0=70, accent=COBALT, chain=False, numbered=
 
 
 # ---------- header ----------
-s.append(f'<rect width="{W}" height="{H}" fill="#FBFCFB"/>')
-s.append(f'<rect width="{W}" height="86" fill="{INK}"/><rect y="86" width="{W}" height="4" fill="{COBALT}"/>')
+s.append(f'<rect width="{W}" height="{H}" fill="url(#bgg)"/>')
+s.append(f'<rect width="{W}" height="{H}" fill="url(#grid)"/>')
+s.append(f'<rect width="{W}" height="86" fill="url(#hdr)"/><rect y="86" width="{W}" height="2" fill="url(#line)"/>')
 s.append(f'<text x="40" y="52" font-family="Georgia, serif" font-size="30" fill="#FFFFFF">From one alpha expression to a promoted, audited result</text>')
-s.append(f'<text x="{W-40}" y="40" text-anchor="end" font-family="{SANS}" font-size="13" fill="#C9D3DC">Lucid Alpha · research pipeline</text>')
-s.append(f'<text x="{W-40}" y="60" text-anchor="end" font-family="{SANS}" font-size="13" fill="#9EB1EA">every box names the file that does the work</text>')
+s.append(f'<text x="{W-40}" y="40" text-anchor="end" font-family="{SANS}" font-size="13" fill="{GRAPHITE}">Lucid Alpha · research pipeline</text>')
+s.append(f'<text x="{W-40}" y="60" text-anchor="end" font-family="{SANS}" font-size="13" fill="{NEON}">every box names the file that does the work</text>')
 lx = 40
 for t, c, d in [("calls / passes data", GRAPHITE, None), ("writes an artifact", PASS, "6 4"),
                 ("diagnostic only, never a gate", ORANGE, "2 4"), ("blocks or rejects", FAIL, None)]:
     da = f' stroke-dasharray="{d}"' if d else ""
     s.append(f'<path d="M{lx},120 L{lx+40},120" stroke="{c}" stroke-width="2.5"{da}/>'
-             f'<text x="{lx+50}" y="125" font-family="{SANS}" font-size="13" fill="{INK}">{t}</text>')
+             f'<text x="{lx+50}" y="125" font-family="{SANS}" font-size="13" fill="{TEXT}">{t}</text>')
     lx += 60 + 7.0 * len(t) + 30
 
 # researcher
-s.append(f'<rect x="520" y="150" width="240" height="70" rx="35" fill="{INK}" filter="url(#sh)"/>'
+s.append(f'<rect x="520" y="150" width="240" height="70" rx="35" fill="#000000" stroke="{NEON}" stroke-width="1.5" filter="url(#glow)"/>'
          f'<text x="640" y="180" text-anchor="middle" font-family="{SANS}" font-size="16" font-weight="700" fill="#FFFFFF">Researcher</text>'
-         f'<text x="640" y="202" text-anchor="middle" font-family="{MONO}" font-size="12.5" fill="#9EB1EA">rank(ts_zscore(close, 120))</text>')
+         f'<text x="640" y="202" text-anchor="middle" font-family="{MONO}" font-size="12.5" fill="{NEON}">rank(ts_zscore(close, 120))</text>')
 arrow([(640, 220), (640, 250)])
 
 # ---------- 1 entry points ----------
@@ -164,8 +168,8 @@ gates = [("Sharpe", "> 1.25"), ("Fitness", "> 1.0"), ("Turnover", "1% to 70%"), 
 gx = 70
 for name, rule in gates:
     gw = 182
-    s.append(f'<rect x="{gx}" y="1580" width="{gw}" height="70" rx="10" fill="#FFFFFF" stroke="{FAIL}" stroke-opacity="0.45" filter="url(#sh)"/>'
-             f'<text x="{gx+gw/2}" y="1606" text-anchor="middle" font-family="{SANS}" font-size="14.5" font-weight="700" fill="{INK}">{esc(name)}</text>'
+    s.append(f'<rect x="{gx}" y="1580" width="{gw}" height="70" rx="10" fill="{CARD}" stroke="{FAIL}" stroke-opacity="0.5"/>'
+             f'<text x="{gx+gw/2}" y="1606" text-anchor="middle" font-family="{SANS}" font-size="14.5" font-weight="700" fill="{TEXT}">{esc(name)}</text>'
              f'<text x="{gx+gw/2}" y="1630" text-anchor="middle" font-family="{MONO}" font-size="12" fill="{FAIL}">{esc(rule)}</text>')
     gx += gw + 13.6
 arrow([(1000, 1340), (1000, 1360), (1245, 1360), (1245, 1545), (1240, 1545)], color=INK)
@@ -177,7 +181,7 @@ row([("Trial registry", ["`stats/selection.py`", "every simulation is logged;", 
      ("Overfitting checks", ["pbo_diagnostic()  (CSCV)", "romano_wolf_stepm()", "white_reality_check()"]),
      ("Calibration", ["`stats/calibration.py`", "simulator vs real pairs,", "expected-real adjustment"]),
      ("Promotion", ["promotion_eligible()", "PASS -> promoted, or", "BLOCKED with a reason"])],
-    1770, 130, accent=COBALT_INK, chain=True)
+    1770, 130, accent=BLUE, chain=True)
 row([("Ideator teams", ["`research/agents/teams.py`", "`ideas.py  alignment.py`", "balanced template families"]),
      ("Optimizer", ["`agents/diagnostics.py`", "diagnose a failed leg", "before changing it"]),
      ("Genetic programming", ["`research/gp.py`", "grammar-constrained trees,", "Pareto hall of fame"]),
@@ -188,8 +192,8 @@ arrow([(640, 1670), (640, 1700)])
 arrow([(1185, 2080), (1185, 2090), (1250, 2090), (1250, 595), (1230, 595)], color=VIOLET)
 
 # ---------- 7 data note ----------
-s.append(f'<rect x="40" y="2130" width="1220" height="300" rx="18" fill="#FFFFFF" stroke="#CDD5D1"/>')
-s.append(f'<text x="62" y="2162" font-family="{SANS}" font-size="15" font-weight="700" letter-spacing="2" fill="{INK}">WHAT EACH RUN RECORDS</text>')
+s.append(f'<rect x="40" y="2130" width="1220" height="300" rx="18" fill="{PANEL}" stroke="{NEON}" stroke-opacity="0.3"/>')
+s.append(f'<text x="62" y="2162" font-family="{SANS}" font-size="15" font-weight="700" letter-spacing="2" fill="{NEON}">WHAT EACH RUN RECORDS</text>')
 facts = [
     ("Reproducible", "seed, settings, dataset_id, Git SHA and engine metadata go into manifest.json and provenance.json"),
     ("Private by default", "public artifacts carry the expression's SHA-256 hash; audit flags any raw text that leaked"),
@@ -201,7 +205,7 @@ facts = [
 for i, (k, v) in enumerate(facts):
     y = 2200 + i * 36
     s.append(f'<circle cx="72" cy="{y-5}" r="5" fill="{COBALT}"/>'
-             f'<text x="86" y="{y}" font-family="{SANS}" font-size="14" font-weight="700" fill="{INK}">{esc(k)}</text>'
+             f'<text x="86" y="{y}" font-family="{SANS}" font-size="14" font-weight="700" fill="{TEXT}">{esc(k)}</text>'
              f'<text x="240" y="{y}" font-family="{SANS}" font-size="13.5" fill="{GRAPHITE}">{esc(v)}</text>')
 
 # ---------- 8 artifacts column ----------
@@ -237,7 +241,11 @@ card(1312, oy, 346, 168, "Web Studio pages", ["Studio · Runs · Compare · Agen
 oy -= 286
 arrow([(1485, 2430), (1485, 2450), (640, 2450), (640, 2430)], "the researcher reads the dashboard, then iterates", 1060, 2450, color=COBALT)
 
-defs = ['<filter id="sh" x="-5%" y="-5%" width="110%" height="120%"><feDropShadow dx="0" dy="2" stdDeviation="2.5" flood-color="#17212A" flood-opacity="0.13"/></filter>']
+defs = ['<filter id="glow" x="-5%" y="-5%" width="110%" height="110%"><feGaussianBlur stdDeviation="6" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>',
+        f'<radialGradient id="bgg" cx="0.85" cy="0.05" r="1.1"><stop offset="0" stop-color="#0B3A22"/><stop offset="0.45" stop-color="#03110A"/><stop offset="1" stop-color="{BG}"/></radialGradient>',
+        '<pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse"><path d="M40 0H0V40" fill="none" stroke="#39FF88" stroke-opacity="0.05"/></pattern>',
+        '<linearGradient id="hdr" x1="0" x2="1"><stop offset="0" stop-color="#000000"/><stop offset="0.6" stop-color="#03200F"/><stop offset="1" stop-color="#0B4A2A"/></linearGradient>',
+        f'<linearGradient id="line" x1="0" x2="1"><stop offset="0" stop-color="{NEON}"/><stop offset="0.5" stop-color="{CYAN}"/><stop offset="1" stop-color="{BLUE}"/></linearGradient>']
 for c, mid in MK.items():
     defs.append(f'<marker id="{mid}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="{c}"/></marker>')
 svg = (f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}" role="img" '

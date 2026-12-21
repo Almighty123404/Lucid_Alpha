@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1280" height="140" viewBox="0 0 1280 140" role="img" aria-label="Lucid Alpha, research and simulation only">
-<defs><linearGradient id="wv" x1="0" x2="1"><stop offset="0" stop-color="#17212A"/><stop offset="0.65" stop-color="#16338F"/><stop offset="1" stop-color="#5E47A0"/></linearGradient></defs>
-<path d="M0,40 C200,0 400,80 640,40 C880,0 1080,70 1280,30 L1280,140 L0,140 Z" fill="#9EB1EA" opacity="0.45"/>
+<defs><linearGradient id="wv" x1="0" x2="1"><stop offset="0" stop-color="#000000"/><stop offset="0.6" stop-color="#05301A"/><stop offset="1" stop-color="#0E7A3E"/></linearGradient></defs>
+<path d="M0,40 C200,0 400,80 640,40 C880,0 1080,70 1280,30 L1280,140 L0,140 Z" fill="#39FF88" opacity="0.35"/>
 <path d="M0,58 C220,20 420,96 660,56 C900,16 1080,86 1280,48 L1280,140 L0,140 Z" fill="url(#wv)"/>
 <text x="640" y="112" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="22" fill="#FFFFFF">Lucid Alpha · research and simulation only</text>
 </svg>

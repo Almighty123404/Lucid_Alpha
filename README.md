@@ -4,7 +4,7 @@
 
 <div align="center">
 
-[![CI](https://github.com/Almighty123404/Lucid_Alpha/actions/workflows/ci.yml/badge.svg)](https://github.com/Almighty123404/Lucid_Alpha/actions/workflows/ci.yml) <img src="https://img.shields.io/badge/Python-3.13-1F45C8?style=flat-square&logo=python&logoColor=white" alt="Python 3.13"> <img src="https://img.shields.io/badge/Tests-212%20passing-17734A?style=flat-square&logo=pytest&logoColor=white" alt="212 tests passing"> <img src="https://img.shields.io/badge/Gates-frozen%20%26%20versioned-B42318?style=flat-square" alt="Gates frozen and versioned"> <img src="https://img.shields.io/badge/Artifacts-hashed%20%26%20auditable-5E47A0?style=flat-square" alt="Artifacts hashed and auditable"> <img src="https://img.shields.io/badge/License-MIT-17212A?style=flat-square" alt="MIT License">
+[![CI](https://github.com/Almighty123404/Lucid_Alpha/actions/workflows/ci.yml/badge.svg)](https://github.com/Almighty123404/Lucid_Alpha/actions/workflows/ci.yml) <img src="https://img.shields.io/badge/Python-3.13-0E7A3E?style=flat-square&labelColor=050A07&logo=python&logoColor=white" alt="Python 3.13"> <img src="https://img.shields.io/badge/Tests-212%20passing-14A35A?style=flat-square&labelColor=050A07&logo=pytest&logoColor=white" alt="212 tests passing"> <img src="https://img.shields.io/badge/Gates-frozen%20%26%20versioned-0B6E4F?style=flat-square&labelColor=050A07" alt="Gates frozen and versioned"> <img src="https://img.shields.io/badge/Artifacts-hashed%20%26%20auditable-0E6E8C?style=flat-square&labelColor=050A07" alt="Artifacts hashed and auditable"> <img src="https://img.shields.io/badge/License-MIT-1F4D3A?style=flat-square&labelColor=050A07" alt="MIT License">
 
 🚀 [**Quick start**](#-6-quickstart) · 🧠 [**How it works**](#-4-architecture) · 📈 [**Results**](#-5-what-a-run-looks-like) · 💻 [**Web Studio**](#-11-web-studio--python-sdk) · 🤖 [**Agents**](#-12-ai-agents) · 📚 [**References**](#-23-references)
 
@@ -356,8 +356,8 @@ flowchart TB
         stats[stats<br/>DSR, PBO, StepM] --> research[research<br/>teams, GP, competition] --> reporting[reporting<br/>artifacts, dashboard] --> fastexp[fastexp<br/>Studio, CLI, SDK, agents, MCP]
     end
     L1 -.->|"engine and stats share two lazy imports"| L2
-    classDef lib fill:#E3E9FB,stroke:#1F45C8,color:#17212A
-    classDef app fill:#17212A,stroke:#17212A,color:#FFFFFF
+    classDef lib fill:#04120A,stroke:#39FF88,color:#E9FFF3
+    classDef app fill:#000000,stroke:#22D3EE,color:#22D3EE
     class core,models,data,engine,stats,research,reporting lib
     class fastexp app
     style L1 fill:none,stroke:none
@@ -1134,7 +1134,7 @@ a packaged environment.
 
 <div align="center">
 
-<img src="https://img.shields.io/badge/Research-not%20trading-17212A?style=flat-square" alt="Research, not trading"> <img src="https://img.shields.io/badge/Gates-never%20loosened-B42318?style=flat-square" alt="Gates never loosened"> <img src="https://img.shields.io/badge/Every%20trial-counted-1F45C8?style=flat-square" alt="Every trial counted">
+<img src="https://img.shields.io/badge/Research-not%20trading-1F4D3A?style=flat-square&labelColor=050A07" alt="Research, not trading"> <img src="https://img.shields.io/badge/Gates-never%20loosened-0B6E4F?style=flat-square&labelColor=050A07" alt="Gates never loosened"> <img src="https://img.shields.io/badge/Every%20trial-counted-0E7A3E?style=flat-square&labelColor=050A07" alt="Every trial counted">
 
 <sub><a href="#">⬆ Back to top</a></sub>
 
